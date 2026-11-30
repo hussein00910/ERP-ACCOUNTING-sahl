@@ -1,12 +1,18 @@
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
 use serde_json::{Value, json};
 
-use crate::{error::ApiError, state::AppState};
+use crate::{auth, error::ApiError, state::AppState};
 
 /// Builds the application router.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/me", get(auth::me))
         .with_state(state)
 }
 
