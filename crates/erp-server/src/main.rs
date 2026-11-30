@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::migrate!("../../migrations").run(&pool).await?;
     bootstrap_admin(&pool, env::var("ADMIN_PASSWORD").ok())
         .await
-        .map_err(|err| format!("creating the first admin user failed: {err:?}"))?;
+        .map_err(|err| format!("creating the first admin user failed: {err}"))?;
 
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     tracing::info!(%bind_addr, "erp-server listening");

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::{
     accounts::text_ok,
@@ -24,6 +25,12 @@ use crate::{
 
 /// Raw session token length in bytes (sent to clients hex-encoded).
 const TOKEN_BYTES: usize = 32;
+/// Shortest `ADMIN_PASSWORD` accepted when the first admin is created.
+pub const ADMIN_PASSWORD_MIN_CHARS: usize = 12;
+/// Most Argon2 hash/verify operations running at once: each one is CPU- and
+/// memory-heavy, so a burst of logins queues instead of exhausting the host.
+const ARGON2_CONCURRENCY: usize = 4;
+static ARGON2_PERMITS: Semaphore = Semaphore::const_new(ARGON2_CONCURRENCY);
 /// Longest username that is looked up or copied into the audit log. A longer
 /// one, or one with a control character (NUL cannot be stored by Postgres in
 /// text or jsonb), cannot name a user and is treated like an unknown one.
@@ -87,7 +94,7 @@ impl FromRequestParts<AppState> for AuthUser {
         let Some(token_hash) = header_value
             .to_str()
             .ok()
-            .and_then(|v| v.strip_prefix("Bearer "))
+            .and_then(bearer_token)
             .and_then(|t| hex::decode(t.trim()).ok())
             .filter(|raw| raw.len() == TOKEN_BYTES)
             .map(|raw| Sha256::digest(&raw).to_vec())
@@ -117,6 +124,16 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
+/// The token of an `Authorization: Bearer <token>` value. The scheme name is
+/// case-insensitive (RFC 9110), and it must be followed by one space.
+fn bearer_token(value: &str) -> Option<&str> {
+    const SCHEME: &str = "Bearer ";
+    value
+        .get(..SCHEME.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(SCHEME))
+        .map(|_| &value[SCHEME.len()..])
+}
+
 async fn deny(pool: &PgPool, reason: &str) -> Result<AuthUser, ApiError> {
     audit_committed(
         pool,
@@ -130,9 +147,20 @@ async fn deny(pool: &PgPool, reason: &str) -> Result<AuthUser, ApiError> {
     Err(ApiError::Unauthorized)
 }
 
+/// Waits for one of the [`ARGON2_CONCURRENCY`] slots; the slot is held until the
+/// returned permit is dropped, i.e. across the whole blocking hash/verify.
+async fn argon2_permit() -> Result<SemaphorePermit<'static>, ApiError> {
+    // The semaphore is never closed, so this cannot fail.
+    ARGON2_PERMITS
+        .acquire()
+        .await
+        .map_err(|_| ApiError::Internal)
+}
+
 /// Hashes a password with Argon2id (crate defaults) into a PHC string.
 /// Runs on the blocking pool: Argon2 is deliberately CPU- and memory-heavy.
 pub async fn hash_password(password: String) -> Result<String, ApiError> {
+    let _permit = argon2_permit().await?;
     tokio::task::spawn_blocking(move || {
         Argon2::default()
             .hash_password(password.as_bytes())
@@ -149,6 +177,7 @@ pub async fn hash_password(password: String) -> Result<String, ApiError> {
 /// Verifies a password against a stored PHC string, or against a dummy hash
 /// when `stored` is `None` (the result is then always `false`).
 async fn verify_password(password: String, stored: Option<String>) -> Result<bool, ApiError> {
+    let _permit = argon2_permit().await?;
     tokio::task::spawn_blocking(move || {
         let matches = Argon2::default()
             .verify_password(
@@ -251,19 +280,72 @@ pub async fn me(user: AuthUser) -> Json<Value> {
     Json(json!({ "id": user.id, "permissions": permissions }))
 }
 
+/// Why [`bootstrap_admin`] failed.
+#[derive(Debug)]
+pub enum BootstrapError {
+    /// `ADMIN_PASSWORD` is shorter than [`ADMIN_PASSWORD_MIN_CHARS`] characters
+    /// (after trimming). The server refuses to start rather than create an
+    /// admin with a weak password.
+    WeakPassword,
+    Api(ApiError),
+}
+
+impl From<ApiError> for BootstrapError {
+    fn from(err: ApiError) -> Self {
+        Self::Api(err)
+    }
+}
+
+impl From<sqlx::Error> for BootstrapError {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Api(err.into())
+    }
+}
+
+impl std::fmt::Display for BootstrapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WeakPassword => write!(
+                f,
+                "ADMIN_PASSWORD قصيرة: يجب ألا تقل عن {ADMIN_PASSWORD_MIN_CHARS} حرفًا بعد حذف الفراغات من طرفيها"
+            ),
+            Self::Api(err) => write!(f, "{err:?}"),
+        }
+    }
+}
+
+impl std::error::Error for BootstrapError {}
+
+/// True when `password` has at least [`ADMIN_PASSWORD_MIN_CHARS`] characters
+/// once surrounding whitespace is trimmed.
+fn admin_password_ok(password: &str) -> bool {
+    password.trim().chars().count() >= ADMIN_PASSWORD_MIN_CHARS
+}
+
 /// Creates the first `admin` user when the users table is empty. With no
-/// password configured it logs a warning and continues. Never logs the password.
-pub async fn bootstrap_admin(pool: &PgPool, password: Option<String>) -> Result<(), ApiError> {
+/// password configured (unset or blank) it logs a warning and continues; a
+/// password shorter than [`ADMIN_PASSWORD_MIN_CHARS`] characters is
+/// [`BootstrapError::WeakPassword`], so the server does not start. When users
+/// already exist the password is ignored. Safe to run concurrently or
+/// repeatedly: `ON CONFLICT (username) DO NOTHING` makes the loser a no-op.
+/// Never logs the password.
+pub async fn bootstrap_admin(
+    pool: &PgPool,
+    password: Option<String>,
+) -> Result<(), BootstrapError> {
     let has_users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
         .fetch_one(pool)
         .await?;
     if has_users {
         return Ok(());
     }
-    let Some(password) = password.filter(|p| !p.is_empty()) else {
+    let Some(password) = password.filter(|p| !p.trim().is_empty()) else {
         tracing::warn!("no users exist and ADMIN_PASSWORD is not set: nobody can log in");
         return Ok(());
     };
+    if !admin_password_ok(&password) {
+        return Err(BootstrapError::WeakPassword);
+    }
     let password_hash = hash_password(password).await?;
 
     let mut tx = pool.begin().await?;
@@ -271,6 +353,7 @@ pub async fn bootstrap_admin(pool: &PgPool, password: Option<String>) -> Result<
         "INSERT INTO users (username, password_hash, role_id)
          SELECT 'admin', $1, r.id FROM roles r
          WHERE r.name = 'admin' AND NOT EXISTS (SELECT 1 FROM users)
+         ON CONFLICT (username) DO NOTHING
          RETURNING id",
     )
     .bind(password_hash)
@@ -295,6 +378,22 @@ pub async fn bootstrap_admin(pool: &PgPool, password: Option<String>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_password_needs_12_characters_after_trim() {
+        assert!(admin_password_ok("twelve-chars"));
+        assert!(admin_password_ok("  twelve-chars  "));
+        assert!(admin_password_ok("كلمة-مرور-قوية"));
+        assert!(!admin_password_ok("elevenchars"));
+        assert!(!admin_password_ok("  elevenchars  "));
+        assert!(!admin_password_ok("ستة حروف"));
+        assert!(!admin_password_ok(""));
+    }
+
+    #[test]
+    fn argon2_concurrency_is_bounded() {
+        assert_eq!(ARGON2_PERMITS.available_permits(), ARGON2_CONCURRENCY);
+    }
 
     #[test]
     fn require_checks_permission_set() {

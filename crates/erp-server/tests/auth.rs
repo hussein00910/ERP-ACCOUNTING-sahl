@@ -7,7 +7,7 @@ use axum::{
 use erp_server::{
     ApiError, AppState,
     audit::audit,
-    auth::{AuthUser, bootstrap_admin},
+    auth::{AuthUser, BootstrapError, bootstrap_admin},
     router,
 };
 use serde_json::{Value, json};
@@ -340,6 +340,100 @@ async fn bootstrap_admin_creates_first_admin_once(pool: PgPool) {
     assert_eq!(body["permissions"].as_array().unwrap().len(), 5);
     let (status, _) = send(&app, login_request("admin", "other")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+async fn user_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn bootstrap_admin_refuses_a_short_password(pool: PgPool) {
+    for weak in ["short", "elevenchars", "  padded-1234  ", "ستة حروف"] {
+        let result = bootstrap_admin(&pool, Some(weak.into())).await;
+        assert!(
+            matches!(result, Err(BootstrapError::WeakPassword)),
+            "{weak:?}: {result:?}"
+        );
+    }
+    assert_eq!(user_count(&pool).await, 0);
+
+    // Exactly 12 characters passes (counted in characters, after trimming).
+    bootstrap_admin(&pool, Some("twelve-chars".into()))
+        .await
+        .unwrap();
+    assert_eq!(user_count(&pool).await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn bootstrap_admin_is_race_safe_and_idempotent(pool: PgPool) {
+    let pass = || Some("first-admin-pass".to_string());
+    let (a, b, c, d) = tokio::join!(
+        bootstrap_admin(&pool, pass()),
+        bootstrap_admin(&pool, pass()),
+        bootstrap_admin(&pool, pass()),
+        bootstrap_admin(&pool, pass()),
+    );
+    for result in [a, b, c, d] {
+        result.unwrap();
+    }
+    assert_eq!(user_count(&pool).await, 1);
+    assert_eq!(count_audit(&pool, "user.bootstrap_admin").await, 1);
+
+    // Running it again changes nothing.
+    bootstrap_admin(&pool, pass()).await.unwrap();
+    assert_eq!(user_count(&pool).await, 1);
+    assert_eq!(count_audit(&pool, "user.bootstrap_admin").await, 1);
+}
+
+/// The scheme name of `Authorization` is case-insensitive (RFC 9110).
+#[sqlx::test(migrations = "../../migrations")]
+async fn bearer_scheme_is_case_insensitive(pool: PgPool) {
+    create_user(&pool, "sara", "s3cret-pass", "admin", true).await;
+    let app = router(AppState { pool: pool.clone() });
+    let token = login_token(&app, "sara", "s3cret-pass").await;
+
+    let with = |value: String| {
+        Request::get("/auth/me")
+            .header(header::AUTHORIZATION, value)
+            .body(Body::empty())
+            .unwrap()
+    };
+    for scheme in ["Bearer", "bearer", "BEARER", "bEaReR"] {
+        let (status, body) = send(&app, with(format!("{scheme} {token}"))).await;
+        assert_eq!(status, StatusCode::OK, "{scheme}: {body}");
+    }
+    for bad in [
+        format!("Basic {token}"),
+        format!("Bearer{token}"),
+        format!("Bearerx {token}"),
+        "Bearer".to_string(),
+        "bearer ".to_string(),
+    ] {
+        let (status, _) = send(&app, with(bad.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{bad}");
+    }
+}
+
+/// More logins at once than Argon2 permits still all succeed (they queue).
+#[sqlx::test(migrations = "../../migrations")]
+async fn parallel_logins_all_succeed(pool: PgPool) {
+    create_user(&pool, "sara", "s3cret-pass", "admin", true).await;
+    let app = router(AppState { pool: pool.clone() });
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let app = app.clone();
+        tasks.spawn(async move { send(&app, login_request("sara", "s3cret-pass")).await });
+    }
+    let mut tokens = HashSet::new();
+    while let Some(done) = tasks.join_next().await {
+        let (status, body) = done.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        tokens.insert(body["token"].as_str().unwrap().to_string());
+    }
+    assert_eq!(tokens.len(), 8);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
