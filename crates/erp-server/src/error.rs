@@ -73,14 +73,20 @@ fn unprocessable_message(code: &str) -> &'static str {
             "المبلغ غير صالح: يجب أن يكون رقمًا موجبًا بخانتين عشريتين على الأكثر، مثل 1150.00"
         }
         "invalid_line" => "كل سطر في القيد يجب أن يحمل مبلغًا موجبًا في جانب واحد فقط: مدين أو دائن",
-        "unknown_branch" => "الفرع غير موجود أو غير نشط",
+        "unknown_branch" => "الفرع غير موجود، أو غير نشط ولا يمكن الترحيل إليه",
         "invalid_memo" => "البيان غير صالح: يجب ألا يتجاوز 500 حرف وألا يحتوي على أحرف تحكم",
         "too_many_lines" => "عدد أسطر القيد كبير جدًا: الحد الأقصى 500 سطر",
         "too_few_lines" => "القيد يجب أن يحتوي على سطرين على الأقل",
-        "unknown_account" => "أحد الحسابات المذكورة في القيد غير موجود في دليل الحسابات",
-        "not_postable" => "لا يمكن الترحيل إلى حساب مجموعة؛ اختر حسابًا فرعيًا قابلًا للترحيل",
+        "unknown_account" => "حساب مذكور في الطلب غير موجود في دليل الحسابات",
+        "not_postable" => {
+            "حساب المجموعة لا يقبل قيودًا ولا يصدر له كشف حساب؛ اختر حسابًا فرعيًا قابلًا للترحيل"
+        }
         "unbalanced" => "القيد غير متوازن: يجب أن يتساوى مجموع المدين مع مجموع الدائن",
-        "amount_overflow" => "مجموع مبالغ القيد يتجاوز الحد المسموح به",
+        "amount_overflow" => "مجموع المبالغ يتجاوز الحد المسموح به",
+        // Reports (reports.rs). `unknown_account`, `not_postable`,
+        // `unknown_branch`, `invalid_date`, `invalid_code` and
+        // `amount_overflow` above are shared with it.
+        "invalid_range" => "نطاق التواريخ غير صالح: يجب ألا يكون تاريخ البداية بعد تاريخ النهاية",
         // Vouchers (vouchers.rs).
         "zero_amount" => "المبلغ لا يمكن أن يكون صفرًا: يجب أن يكون أكبر من صفر",
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
@@ -158,6 +164,7 @@ mod tests {
             "amount_overflow",
             "zero_amount",
             "same_account",
+            "invalid_range",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

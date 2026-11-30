@@ -36,7 +36,7 @@ fn kind_str(kind: AccountKind) -> &'static str {
     }
 }
 
-fn parse_kind(s: &str) -> Option<AccountKind> {
+pub(crate) fn parse_kind(s: &str) -> Option<AccountKind> {
     match s {
         "asset" => Some(AccountKind::Asset),
         "liability" => Some(AccountKind::Liability),
