@@ -635,3 +635,99 @@ async fn ledger_empty_books_200_empty_accounts(pool: PgPool) {
         })
     );
 }
+
+/// Inserts one balanced two-line entry directly (bypassing the API, so the
+/// amounts are not limited by it): debit `debit_code`, credit `credit_code`.
+async fn insert_raw_entry(
+    pool: &PgPool,
+    date: &str,
+    debit_code: &str,
+    credit_code: &str,
+    halalas: i64,
+) {
+    sqlx::query(
+        "WITH e AS (
+             INSERT INTO journal_entries (entry_date, branch_id, created_by)
+             VALUES ($1::date, 1, (SELECT id FROM users LIMIT 1)) RETURNING id)
+         INSERT INTO journal_lines (entry_id, line_no, account_id, debit_halalas, credit_halalas)
+         SELECT e.id, 1, (SELECT id FROM accounts WHERE code = $2), $4, 0 FROM e
+         UNION ALL
+         SELECT e.id, 2, (SELECT id FROM accounts WHERE code = $3), 0, $4 FROM e",
+    )
+    .bind(date)
+    .bind(debit_code)
+    .bind(credit_code)
+    .bind(halalas)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+const HUGE: i64 = 9_000_000_000_000_000_000;
+
+/// Totals beyond `i64` halalas are a 422 `amount_overflow`, never a wrap or a
+/// panic: a running balance inside the window and an opening balance alike.
+#[sqlx::test(migrations = "../../migrations")]
+async fn ledger_overflow_is_a_422_not_a_panic(pool: PgPool) {
+    let s = setup(&pool).await;
+    insert_raw_entry(&pool, "2026-02-10", "1200", "4100", HUGE).await;
+    insert_raw_entry(&pool, "2026-02-11", "1200", "4100", HUGE).await;
+
+    // (a) The running balance passes i64::MAX on the second line.
+    let (status, body) = get(&s, &format!("/reports/general-ledger?{WINDOW}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "amount_overflow");
+
+    // (b) The same lines as an opening balance (net debit of 1.8e19).
+    let (status, body) = get(&s, "/reports/general-ledger?from=2026-03-01&to=2026-03-31").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "amount_overflow");
+
+    // An opening balance of 9e18 plus the second line overflows too.
+    let (status, body) = get(&s, "/reports/general-ledger?from=2026-02-11&to=2026-02-11").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "amount_overflow");
+    // Either entry alone fits (9e18 halalas on both sides).
+    let (status, body) = get(&s, "/reports/general-ledger?from=2026-02-10&to=2026-02-10").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        account(&body, "1200")["closing_balance"],
+        "90000000000000000.00"
+    );
+    assert_eq!(
+        account(&body, "4100")["closing_balance"],
+        "90000000000000000.00"
+    );
+}
+
+/// Opening balances are the net of the earlier lines, computed by the
+/// database: gross debits and credits that each overflow `i64` but net out are
+/// fine, and an account that nets to zero is not listed.
+#[sqlx::test(migrations = "../../migrations")]
+async fn ledger_opening_uses_the_net_not_the_gross_sums(pool: PgPool) {
+    let s = setup(&pool).await;
+    for _ in 0..2 {
+        // 1200 (debit-normal) and 4100 (credit-normal): gross debits and credits of 1.8e19 each.
+        insert_raw_entry(&pool, "2026-01-05", "1200", "4100", HUGE).await;
+        insert_raw_entry(&pool, "2026-01-06", "4100", "1200", HUGE).await;
+        // 1100 and 3100 net to exactly zero.
+        insert_raw_entry(&pool, "2026-01-07", "1100", "3100", HUGE).await;
+        insert_raw_entry(&pool, "2026-01-08", "3100", "1100", HUGE).await;
+    }
+    insert_raw_entry(&pool, "2026-01-10", "1200", "4100", 12_345).await;
+    insert_raw_entry(&pool, "2026-02-10", "1200", "4100", 500).await;
+
+    let (status, body) = get(&s, &format!("/reports/general-ledger?{WINDOW}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // 1100 and 3100 have no net opening balance and no lines: not listed.
+    assert_eq!(codes(&body), ["1200", "4100"]);
+    for code in ["1200", "4100"] {
+        let a = account(&body, code);
+        assert_eq!(a["opening_balance"], "123.45", "{code}");
+        assert_eq!(a["rows"].as_array().unwrap().len(), 1, "{code}");
+        assert_eq!(a["rows"][0]["running_balance"], "128.45", "{code}");
+        assert_eq!(a["closing_balance"], "128.45", "{code}");
+    }
+    assert_eq!(account(&body, "1200")["total_debit"], "5.00");
+    assert_eq!(account(&body, "4100")["total_credit"], "5.00");
+}
