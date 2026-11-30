@@ -51,7 +51,7 @@ const MANUAL_SOURCE_TYPE: &str = "manual";
 const REVERSAL_SOURCE_TYPE: &str = "journal_reversal";
 
 /// Maps a rule violation from the core to an HTTP error with a specific code.
-fn journal_error(err: JournalError) -> ApiError {
+pub(crate) fn journal_error(err: JournalError) -> ApiError {
     match err {
         JournalError::TooFewLines => ApiError::Unprocessable("too_few_lines"),
         JournalError::InvalidLine { .. } => ApiError::Unprocessable("invalid_line"),
@@ -81,7 +81,7 @@ fn insert_error(err: sqlx::Error) -> ApiError {
 
 /// Parses a strict `YYYY-MM-DD` calendar date. Year 0 is rejected because
 /// PostgreSQL has none.
-fn parse_date(s: &str) -> Result<Date, ApiError> {
+pub(crate) fn parse_date(s: &str) -> Result<Date, ApiError> {
     let invalid = ApiError::Unprocessable("invalid_date");
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
@@ -110,7 +110,7 @@ fn parse_date(s: &str) -> Result<Date, ApiError> {
 /// Parses an optional amount string. Absent means zero; anything
 /// `Money::parse` rejects (empty, malformed, more than 2 decimals, out of
 /// range) or a negative amount is `invalid_amount`.
-fn parse_amount(s: Option<&str>) -> Result<Money, ApiError> {
+pub(crate) fn parse_amount(s: Option<&str>) -> Result<Money, ApiError> {
     let Some(s) = s else {
         return Ok(Money::ZERO);
     };
@@ -127,7 +127,7 @@ fn memo_ok(memo: &str) -> bool {
 
 /// Trims a memo; blank becomes `None`. Control characters or more than
 /// [`MEMO_MAX_CHARS`] characters are `invalid_memo`.
-fn clean_memo(memo: Option<String>) -> Result<Option<String>, ApiError> {
+pub(crate) fn clean_memo(memo: Option<String>) -> Result<Option<String>, ApiError> {
     let memo = memo.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
     if memo.as_deref().is_some_and(|m| !memo_ok(m)) {
         return Err(ApiError::Unprocessable("invalid_memo"));
@@ -294,13 +294,19 @@ pub struct PostJournal {
     lines: Vec<LineIn>,
 }
 
-fn parse_line(line: LineIn) -> Result<JournalLine, ApiError> {
-    let account = line.account.trim().to_string();
-    if !text_ok(&account, CODE_MAX_CHARS) {
+/// Trims an account code from a request; control characters or more than
+/// [`CODE_MAX_CHARS`] characters are `invalid_code`.
+pub(crate) fn parse_code(code: &str) -> Result<String, ApiError> {
+    let code = code.trim();
+    if !text_ok(code, CODE_MAX_CHARS) {
         return Err(ApiError::Unprocessable("invalid_code"));
     }
+    Ok(code.to_string())
+}
+
+fn parse_line(line: LineIn) -> Result<JournalLine, ApiError> {
     Ok(JournalLine {
-        account,
+        account: parse_code(&line.account)?,
         debit: parse_amount(line.debit.as_deref())?,
         credit: parse_amount(line.credit.as_deref())?,
         memo: clean_memo(line.memo)?,
@@ -308,7 +314,7 @@ fn parse_line(line: LineIn) -> Result<JournalLine, ApiError> {
 }
 
 /// The requested active branch, or the active default branch `01`.
-async fn resolve_branch(
+pub(crate) async fn resolve_branch(
     tx: &mut Transaction<'_, Postgres>,
     branch_id: Option<i64>,
 ) -> Result<BranchId, ApiError> {

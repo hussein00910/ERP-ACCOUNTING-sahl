@@ -81,6 +81,9 @@ fn unprocessable_message(code: &str) -> &'static str {
         "not_postable" => "لا يمكن الترحيل إلى حساب مجموعة؛ اختر حسابًا فرعيًا قابلًا للترحيل",
         "unbalanced" => "القيد غير متوازن: يجب أن يتساوى مجموع المدين مع مجموع الدائن",
         "amount_overflow" => "مجموع مبالغ القيد يتجاوز الحد المسموح به",
+        // Vouchers (vouchers.rs).
+        "zero_amount" => "المبلغ لا يمكن أن يكون صفرًا: يجب أن يكون أكبر من صفر",
+        "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -153,6 +156,8 @@ mod tests {
             "not_postable",
             "unbalanced",
             "amount_overflow",
+            "zero_amount",
+            "same_account",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

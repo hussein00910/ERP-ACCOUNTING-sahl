@@ -8,6 +8,7 @@ pub mod error;
 pub mod journal;
 pub mod json;
 pub mod state;
+pub mod vouchers;
 
 pub use app::router;
 pub use error::ApiError;
