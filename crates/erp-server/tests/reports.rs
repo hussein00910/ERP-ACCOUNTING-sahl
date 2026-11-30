@@ -422,12 +422,17 @@ fn st_rows(body: &Value) -> Vec<(String, String, String, String)> {
         .collect()
 }
 
-fn srow(date: &str, debit: &str, credit: &str, balance: &str) -> (String, String, String, String) {
+fn srow(
+    date: &str,
+    debit: &str,
+    credit: &str,
+    running_balance: &str,
+) -> (String, String, String, String) {
     (
         date.to_string(),
         debit.to_string(),
         credit.to_string(),
-        balance.to_string(),
+        running_balance.to_string(),
     )
 }
 
@@ -809,7 +814,29 @@ async fn bad_query_parameters_are_422_with_specific_codes(pool: PgPool) {
         ),
         (
             "/reports/account-statement?from=2026-11-01&to=2026-11-30",
-            "unknown_account",
+            "invalid_code",
+        ),
+        (
+            "/reports/account-statement?account=%00&from=2026-11-01&to=2026-11-30",
+            "invalid_code",
+        ),
+        (
+            "/reports/account-statement?account=12%000&from=2026-11-01&to=2026-11-30",
+            "invalid_code",
+        ),
+        // Negative, huge and non-numeric branch ids name no branch.
+        ("/reports/trial-balance?branch_id=-1", "unknown_branch"),
+        (
+            "/reports/trial-balance?branch_id=99999999999999999999",
+            "unknown_branch",
+        ),
+        (
+            "/reports/account-statement?account=1200&from=2026-11-01&to=2026-11-30&branch_id=-1",
+            "unknown_branch",
+        ),
+        (
+            "/reports/account-statement?account=1200&from=2026-11-01&to=2026-11-30&branch_id=99999999999999999999",
+            "unknown_branch",
         ),
         (
             "/reports/account-statement?account=%20%20&from=2026-11-01&to=2026-11-30",
@@ -1043,4 +1070,201 @@ async fn overflow_is_a_422_not_a_panic(pool: PgPool) {
     let (status, body) = get(&s, "/reports/trial-balance?as_of=2026-11-05").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["total_debit"], "90000000000000000.00");
+}
+
+/// Inserts one balanced two-line entry directly (bypassing the API, so the
+/// amounts and the count are not limited by it).
+async fn insert_raw_entry(pool: &PgPool, date: &str, debit: &str, credit: &str, halalas: i64) {
+    sqlx::query(
+        "WITH e AS (
+             INSERT INTO journal_entries (entry_date, branch_id, created_by)
+             VALUES ($1::date, 1, (SELECT id FROM users LIMIT 1)) RETURNING id)
+         INSERT INTO journal_lines (entry_id, line_no, account_id, debit_halalas, credit_halalas)
+         SELECT e.id, 1, (SELECT id FROM accounts WHERE code = $2), $4, 0 FROM e
+         UNION ALL
+         SELECT e.id, 2, (SELECT id FROM accounts WHERE code = $3), 0, $4 FROM e",
+    )
+    .bind(date)
+    .bind(debit)
+    .bind(credit)
+    .bind(halalas)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The opening balance is the net of the lines, computed by the database:
+/// gross debits and credits that each overflow i64 but net to zero are fine.
+#[sqlx::test(migrations = "../../migrations")]
+async fn opening_balance_uses_the_net_not_the_gross_sums(pool: PgPool) {
+    let s = setup(&pool).await;
+    for _ in 0..2 {
+        insert_raw_entry(
+            &pool,
+            "2026-10-05",
+            "1200",
+            "4100",
+            9_000_000_000_000_000_000,
+        )
+        .await;
+        insert_raw_entry(
+            &pool,
+            "2026-10-06",
+            "4100",
+            "1200",
+            9_000_000_000_000_000_000,
+        )
+        .await;
+    }
+    insert_raw_entry(&pool, "2026-11-10", "1200", "4100", 12_345).await;
+
+    let (status, body) = get(
+        &s,
+        &format!("/reports/account-statement?account=1200&{WINDOW}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["opening_balance"], "0.00");
+    assert_eq!(body["closing_balance"], "123.45");
+    // The credit-normal side negates the same net.
+    let (status, body) = get(
+        &s,
+        &format!("/reports/account-statement?account=4100&{WINDOW}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["opening_balance"], "0.00");
+    assert_eq!(body["closing_balance"], "123.45");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn expense_and_liability_statements_have_exact_halalas(pool: PgPool) {
+    let s = setup(&pool).await;
+    // Opening (October): expense 300.00 owed to the supplier.
+    journal(
+        &s,
+        "2026-10-15",
+        None,
+        "مصروف مستحق",
+        json!([
+            { "account": "5100", "debit": "300.00" },
+            { "account": "2100", "credit": "300.00" },
+        ]),
+    )
+    .await;
+    journal(
+        &s,
+        "2026-11-05",
+        None,
+        "مصروف نقدي",
+        json!([
+            { "account": "5100", "debit": "125.50" },
+            { "account": "1100", "credit": "125.50" },
+        ]),
+    )
+    .await;
+    journal(
+        &s,
+        "2026-11-20",
+        None,
+        "سداد المورد",
+        json!([
+            { "account": "2100", "debit": "100.25" },
+            { "account": "1100", "credit": "100.25" },
+        ]),
+    )
+    .await;
+    journal(
+        &s,
+        "2026-11-25",
+        None,
+        "استرداد مصروف",
+        json!([
+            { "account": "1100", "debit": "20.00" },
+            { "account": "5100", "credit": "20.00" },
+        ]),
+    )
+    .await;
+
+    // Expense: debit-normal.
+    let (status, body) = get(
+        &s,
+        &format!("/reports/account-statement?account=5100&{WINDOW}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["account"]["kind"], "expense");
+    assert_eq!(body["account"]["normal_side"], "debit");
+    assert_eq!(body["opening_balance"], "300.00");
+    assert_eq!(
+        st_rows(&body),
+        vec![
+            srow("2026-11-05", "125.50", "0.00", "425.50"),
+            srow("2026-11-25", "0.00", "20.00", "405.50"),
+        ]
+    );
+    assert_eq!(body["total_debit"], "125.50");
+    assert_eq!(body["total_credit"], "20.00");
+    assert_eq!(body["closing_balance"], "405.50");
+
+    // Liability: credit-normal, so a payment (debit) reduces it.
+    let (status, body) = get(
+        &s,
+        &format!("/reports/account-statement?account=2100&{WINDOW}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["account"]["kind"], "liability");
+    assert_eq!(body["account"]["normal_side"], "credit");
+    assert_eq!(body["opening_balance"], "300.00");
+    assert_eq!(
+        st_rows(&body),
+        vec![srow("2026-11-20", "100.25", "0.00", "199.75")]
+    );
+    assert_eq!(body["total_debit"], "100.25");
+    assert_eq!(body["total_credit"], "0.00");
+    assert_eq!(body["closing_balance"], "199.75");
+}
+
+/// The statement is capped at 20,000 rows (inserted directly: 20,001 entries
+/// through the API would take minutes). Exactly 20,000 is returned; one more
+/// is a 422 and the query itself is limited, not loaded and counted.
+#[sqlx::test(migrations = "../../migrations")]
+async fn statement_row_cap(pool: PgPool) {
+    let s = setup(&pool).await;
+    let fill = |n: i64| {
+        sqlx::query(
+            "WITH e AS (
+                 INSERT INTO journal_entries (entry_date, branch_id, created_by)
+                 SELECT '2026-11-10', 1, (SELECT id FROM users LIMIT 1)
+                 FROM generate_series(1, $1) RETURNING id)
+             INSERT INTO journal_lines
+                 (entry_id, line_no, account_id, debit_halalas, credit_halalas)
+             SELECT e.id, 1, (SELECT id FROM accounts WHERE code = '1100'), 100, 0 FROM e
+             UNION ALL
+             SELECT e.id, 2, (SELECT id FROM accounts WHERE code = '4100'), 0, 100 FROM e",
+        )
+        .bind(n)
+        .execute(&pool)
+    };
+    fill(20_000).await.unwrap();
+
+    let uri = format!("/reports/account-statement?account=1100&{WINDOW}");
+    let (status, body) = get(&s, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rows"].as_array().unwrap().len(), 20_000);
+    assert_eq!(body["closing_balance"], "20000.00");
+
+    fill(1).await.unwrap();
+    let (status, body) = get(&s, &uri).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "too_many_rows");
+    assert!(!body["message_ar"].as_str().unwrap().is_empty());
+    // A narrower window of the same account still works.
+    let (status, _) = get(
+        &s,
+        "/reports/account-statement?account=1100&from=2026-11-11&to=2026-11-30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

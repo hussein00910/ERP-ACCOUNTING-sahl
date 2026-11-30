@@ -34,6 +34,12 @@ const READ_PERMISSION: &str = "reports.read";
 
 const OVERFLOW: ApiError = ApiError::Unprocessable("amount_overflow");
 
+/// Most lines one account statement returns. A window with more is a 422
+/// `too_many_rows` (narrow the dates); the query reads at most one more than
+/// this, so a huge account is never loaded whole. Keep in step with the Arabic
+/// message for `too_many_rows` in `error.rs`.
+pub(crate) const MAX_STATEMENT_ROWS: usize = 20_000;
+
 /// Starts a transaction that sees one consistent snapshot, so the opening
 /// balance and the lines of a statement always agree.
 async fn read_tx(pool: &PgPool) -> Result<Transaction<'static, Postgres>, ApiError> {
@@ -180,6 +186,9 @@ fn required_date(raw: Option<&str>) -> Result<Date, ApiError> {
 /// and subtract credits, credit-normal ones (liabilities, equity, revenue) the
 /// reverse. A negative balance means the account is on its abnormal side.
 ///
+/// A window with more than [`MAX_STATEMENT_ROWS`] lines is a 422
+/// `too_many_rows`.
+///
 /// A group (non-postable) account holds no lines of its own, so asking for its
 /// statement is a 422 `not_postable` rather than a misleading empty one.
 pub async fn account_statement(
@@ -194,7 +203,7 @@ pub async fn account_statement(
         query
             .account
             .as_deref()
-            .ok_or(ApiError::Unprocessable("unknown_account"))?,
+            .ok_or(ApiError::Unprocessable("invalid_code"))?,
     )?;
     if code.is_empty() {
         return Err(ApiError::Unprocessable("invalid_code"));
@@ -234,8 +243,11 @@ pub async fn account_statement(
         .ok_or(OVERFLOW)
     };
 
-    let (opening_debit, opening_credit): (String, String) = sqlx::query_as(
-        "SELECT COALESCE(SUM(l.debit_halalas), 0)::text, COALESCE(SUM(l.credit_halalas), 0)::text
+    // The opening balance is the net (debit minus credit) of all earlier lines,
+    // summed by the database, so gross sums that exceed `i64` but net to a
+    // value that fits are no problem.
+    let opening_net: String = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(l.debit_halalas - l.credit_halalas), 0)::text
          FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
          WHERE l.account_id = $1
            AND e.entry_date < $2::date
@@ -246,10 +258,11 @@ pub async fn account_statement(
     .bind(branch)
     .fetch_one(&mut *tx)
     .await?;
-    let opening = effect(
-        parse_halalas(&opening_debit)?,
-        parse_halalas(&opening_credit)?,
-    )?;
+    let opening_net = parse_halalas(&opening_net)?;
+    let opening = match normal_side {
+        Side::Debit => opening_net,
+        Side::Credit => Money::ZERO.checked_sub(opening_net).ok_or(OVERFLOW)?,
+    };
 
     let lines: Vec<(i64, String, String, i64, i64)> = sqlx::query_as(
         "SELECT e.id, to_char(e.entry_date, 'YYYY-MM-DD'),
@@ -259,15 +272,20 @@ pub async fn account_statement(
          WHERE l.account_id = $1
            AND e.entry_date BETWEEN $2::date AND $3::date
            AND ($4::bigint IS NULL OR e.branch_id = $4)
-         ORDER BY e.entry_date, e.id, l.line_no",
+         ORDER BY e.entry_date, e.id, l.line_no
+         LIMIT $5",
     )
     .bind(account_id)
     .bind(from.to_string())
     .bind(to.to_string())
     .bind(branch)
+    .bind(i64::try_from(MAX_STATEMENT_ROWS + 1).map_err(|_| ApiError::Internal)?)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
+    if lines.len() > MAX_STATEMENT_ROWS {
+        return Err(ApiError::Unprocessable("too_many_rows"));
+    }
 
     let mut balance = opening;
     let mut total_debit = Money::ZERO;

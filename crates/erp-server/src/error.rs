@@ -94,6 +94,7 @@ fn unprocessable_message(code: &str) -> &'static str {
         "date_out_of_range" => {
             "التاريخ خارج النطاق المسموح للترحيل: يجب أن يقع بين 2000-01-01 و2100-12-31"
         }
+        "too_many_rows" => "عدد أسطر كشف الحساب في هذه الفترة يتجاوز 20000 سطر: ضيّق نطاق التواريخ",
         // Vouchers (vouchers.rs).
         "zero_amount" => "المبلغ لا يمكن أن يكون صفرًا: يجب أن يكون أكبر من صفر",
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
@@ -172,6 +173,7 @@ mod tests {
             "zero_amount",
             "same_account",
             "invalid_range",
+            "too_many_rows",
             "invalid_source",
             "invalid_reversal_date",
             "date_out_of_range",
