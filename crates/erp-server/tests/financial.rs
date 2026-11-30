@@ -1,6 +1,7 @@
-//! HTTP-level tests of the income statement. Money assertions use exact JSON
-//! money strings. The scenario: capital on 2026-01-01, a credit sale on
-//! 2026-02-10 (revenue 1000.00, VAT 150.00) and rent on 2026-03-05 (300.00).
+//! HTTP-level tests of the income statement and the balance sheet. Money
+//! assertions use exact JSON money strings. The scenario: capital on
+//! 2026-01-01, a credit sale on 2026-02-10 (revenue 1000.00, VAT 150.00) and
+//! rent on 2026-03-05 (300.00).
 
 use axum::http::{Request, StatusCode, header};
 use erp_server::{AppState, router};
@@ -503,10 +504,22 @@ async fn insert_raw_entry(
     credit_code: &str,
     halalas: i64,
 ) {
+    insert_raw_entry_in(pool, 1, date, debit_code, credit_code, halalas).await;
+}
+
+/// [`insert_raw_entry`] in the branch with id `branch`.
+async fn insert_raw_entry_in(
+    pool: &PgPool,
+    branch: i64,
+    date: &str,
+    debit_code: &str,
+    credit_code: &str,
+    halalas: i64,
+) {
     sqlx::query(
         "WITH e AS (
              INSERT INTO journal_entries (entry_date, branch_id, created_by)
-             VALUES ($1::date, 1, (SELECT id FROM users LIMIT 1)) RETURNING id)
+             VALUES ($1::date, $5, (SELECT id FROM users LIMIT 1)) RETURNING id)
          INSERT INTO journal_lines (entry_id, line_no, account_id, debit_halalas, credit_halalas)
          SELECT e.id, 1, (SELECT id FROM accounts WHERE code = $2), $4, 0 FROM e
          UNION ALL
@@ -516,6 +529,7 @@ async fn insert_raw_entry(
     .bind(debit_code)
     .bind(credit_code)
     .bind(halalas)
+    .bind(branch)
     .execute(pool)
     .await
     .unwrap();
@@ -732,4 +746,881 @@ async fn income_statement_empty_books_200(pool: PgPool) {
             "net_income": "0.00",
         })
     );
+}
+
+// ---------------------------------------------------------------------------
+// Balance sheet
+// ---------------------------------------------------------------------------
+
+/// The `(assets, liabilities, equity)` rows of a balance sheet.
+type SheetRows = (
+    Vec<(String, u64, bool, String)>,
+    Vec<(String, u64, bool, String)>,
+    Vec<(String, u64, bool, String)>,
+);
+
+fn sheet_rows(body: &Value) -> SheetRows {
+    (
+        rows(&body["assets"]),
+        rows(&body["liabilities"]),
+        rows(&body["equity"]),
+    )
+}
+
+/// The totals `(assets, liabilities, equity, net_income,
+/// total_liabilities_and_equity, balanced)` of a balance sheet.
+fn sheet_totals(body: &Value) -> (String, String, String, String, String, bool) {
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    (
+        text(&body["assets"]["total"]),
+        text(&body["liabilities"]["total"]),
+        text(&body["equity"]["total"]),
+        text(&body["net_income"]),
+        text(&body["total_liabilities_and_equity"]),
+        body["balanced"].as_bool().unwrap(),
+    )
+}
+
+fn totals(
+    assets: &str,
+    liabilities: &str,
+    equity: &str,
+    net_income: &str,
+    total: &str,
+    balanced: bool,
+) -> (String, String, String, String, String, bool) {
+    (
+        assets.to_string(),
+        liabilities.to_string(),
+        equity.to_string(),
+        net_income.to_string(),
+        total.to_string(),
+        balanced,
+    )
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_end_of_march(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "as_of": "2026-03-31",
+            "branch_id": null,
+            "assets": {
+                "rows": [
+                    { "code": "1000", "name_ar": "الأصول", "depth": 0,
+                      "postable": false, "amount": "50850.00" },
+                    { "code": "1100", "name_ar": "الصندوق", "depth": 1,
+                      "postable": true, "amount": "49700.00" },
+                    { "code": "1200", "name_ar": "العملاء", "depth": 1,
+                      "postable": true, "amount": "1150.00" },
+                ],
+                "total": "50850.00",
+            },
+            "liabilities": {
+                "rows": [
+                    { "code": "2000", "name_ar": "الخصوم", "depth": 0,
+                      "postable": false, "amount": "150.00" },
+                    { "code": "2100", "name_ar": "ضريبة القيمة المضافة", "depth": 1,
+                      "postable": true, "amount": "150.00" },
+                ],
+                "total": "150.00",
+            },
+            "equity": {
+                "rows": [
+                    { "code": "3000", "name_ar": "حقوق الملكية", "depth": 0,
+                      "postable": false, "amount": "50000.00" },
+                    { "code": "3100", "name_ar": "رأس المال", "depth": 1,
+                      "postable": true, "amount": "50000.00" },
+                ],
+                "total": "50000.00",
+            },
+            "net_income": "700.00",
+            "total_liabilities_and_equity": "50850.00",
+            "balanced": true,
+        })
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_end_of_february_before_rent(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+
+    // The rent is dated in March: not yet paid, not yet an expense.
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2026-02-28").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["as_of"], "2026-02-28");
+    assert_eq!(
+        rows(&body["assets"]),
+        [
+            row("1000", 0, false, "51150.00"),
+            row("1100", 1, true, "50000.00"),
+            row("1200", 1, true, "1150.00"),
+        ]
+    );
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "51150.00", "150.00", "50000.00", "1000.00", "51150.00", true
+        )
+    );
+
+    // `as_of` is inclusive: the rent is in on its own day and out the day before.
+    let (_, on_day) = get(&s, "/reports/balance-sheet?as_of=2026-03-05").await;
+    assert_eq!(
+        sheet_totals(&on_day),
+        totals("50850.00", "150.00", "50000.00", "700.00", "50850.00", true)
+    );
+    let (_, day_before) = get(&s, "/reports/balance-sheet?as_of=2026-03-04").await;
+    assert_eq!(
+        sheet_totals(&day_before),
+        totals(
+            "51150.00", "150.00", "50000.00", "1000.00", "51150.00", true
+        )
+    );
+
+    // Before the sale only the capital exists.
+    let (_, january) = get(&s, "/reports/balance-sheet?as_of=2026-01-31").await;
+    assert_eq!(
+        sheet_rows(&january),
+        (
+            vec![
+                row("1000", 0, false, "50000.00"),
+                row("1100", 1, true, "50000.00"),
+                row("1200", 1, true, "0.00"),
+            ],
+            vec![row("2000", 0, false, "0.00"), row("2100", 1, true, "0.00")],
+            vec![
+                row("3000", 0, false, "50000.00"),
+                row("3100", 1, true, "50000.00")
+            ],
+        )
+    );
+    assert_eq!(
+        sheet_totals(&january),
+        totals("50000.00", "0.00", "50000.00", "0.00", "50000.00", true)
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_all_dates_when_as_of_absent(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+    // Far in the future: only "all dates" sees it.
+    journal(
+        &s,
+        "2030-12-31",
+        None,
+        "إيجار مستقبلي",
+        json!([
+            { "account": "5100", "debit": "100.00" },
+            { "account": "1100", "credit": "100.00" },
+        ]),
+    )
+    .await;
+
+    let (status, body) = get(&s, "/reports/balance-sheet").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Like the trial balance, the absent bound is echoed as null.
+    assert!(body["as_of"].is_null(), "{body}");
+    assert!(body["branch_id"].is_null(), "{body}");
+    assert_eq!(
+        rows(&body["assets"]),
+        [
+            row("1000", 0, false, "50750.00"),
+            row("1100", 1, true, "49600.00"),
+            row("1200", 1, true, "1150.00"),
+        ]
+    );
+    assert_eq!(
+        sheet_totals(&body),
+        totals("50750.00", "150.00", "50000.00", "600.00", "50750.00", true)
+    );
+
+    // The same books as of the end of 2026: the 2030 rent is not in yet.
+    let (_, before) = get(&s, "/reports/balance-sheet?as_of=2026-12-31").await;
+    assert_eq!(before["as_of"], "2026-12-31");
+    assert_eq!(
+        sheet_totals(&before),
+        totals("50850.00", "150.00", "50000.00", "700.00", "50850.00", true)
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_net_income_is_cumulative_and_ignores_from(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+
+    // A March-only income statement is a loss of the rent...
+    let (_, march) = get(
+        &s,
+        "/reports/income-statement?from=2026-03-01&to=2026-03-31",
+    )
+    .await;
+    assert_eq!(march["net_income"], "-300.00");
+    // ...but the balance sheet carries everything earned since the start.
+    let (_, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    assert_eq!(body["net_income"], "700.00");
+
+    // A `from` that somebody passes anyway changes nothing.
+    let (status, with_from) = get(
+        &s,
+        "/reports/balance-sheet?as_of=2026-03-31&from=2026-03-01",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{with_from}");
+    assert_eq!(with_from, body);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_only_balance_kinds(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+
+    // Revenue and expense accounts moved but are not listed, only summed up
+    // in `net_income`.
+    let (_, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    let (assets, liabilities, equity) = sheet_rows(&body);
+    let codes = |rows: &[(String, u64, bool, String)]| -> Vec<String> {
+        rows.iter().map(|r| r.0.clone()).collect()
+    };
+    assert_eq!(codes(&assets), ["1000", "1100", "1200"]);
+    assert_eq!(codes(&liabilities), ["2000", "2100"]);
+    assert_eq!(codes(&equity), ["3000", "3100"]);
+    let mut keys: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "as_of",
+            "assets",
+            "balanced",
+            "branch_id",
+            "equity",
+            "liabilities",
+            "net_income",
+            "total_liabilities_and_equity",
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_rollup_three_levels(pool: PgPool) {
+    let s = setup(&pool).await;
+    // A second asset group two levels deep, a postable liability without
+    // lines, an empty equity group and a revenue group that must not show.
+    add_account(&pool, "1300", "أصول ثابتة", "asset", Some("1000"), false).await;
+    add_account(&pool, "1310", "معدات", "asset", Some("1300"), true).await;
+    add_account(&pool, "1320", "أثاث", "asset", Some("1300"), true).await;
+    add_account(&pool, "1900", "مجموعة أصول فارغة", "asset", None, false).await;
+    add_account(&pool, "2200", "موردون", "liability", Some("2000"), true).await;
+    add_account(&pool, "3900", "مجموعة ملكية فارغة", "equity", None, false).await;
+    scenario(&s).await;
+    journal(
+        &s,
+        "2026-03-10",
+        None,
+        "شراء أصول بالآجل",
+        json!([
+            { "account": "1310", "debit": "700.50" },
+            { "account": "1320", "debit": "299.50" },
+            { "account": "2200", "credit": "1000.00" },
+        ]),
+    )
+    .await;
+
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_rows(&body),
+        (
+            vec![
+                row("1000", 0, false, "51850.00"),
+                row("1100", 1, true, "49700.00"),
+                row("1200", 1, true, "1150.00"),
+                row("1300", 1, false, "1000.00"),
+                row("1310", 2, true, "700.50"),
+                row("1320", 2, true, "299.50"),
+                row("1900", 0, false, "0.00"),
+            ],
+            vec![
+                row("2000", 0, false, "1150.00"),
+                row("2100", 1, true, "150.00"),
+                row("2200", 1, true, "1000.00"),
+            ],
+            vec![
+                row("3000", 0, false, "50000.00"),
+                row("3100", 1, true, "50000.00"),
+                row("3900", 0, false, "0.00"),
+            ],
+        )
+    );
+    // Each total counts every account once (the roots), not the rolled rows.
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "51850.00", "1150.00", "50000.00", "700.00", "51850.00", true
+        )
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_loss_year_still_balanced(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+    journal(
+        &s,
+        "2026-03-20",
+        None,
+        "إيجار إضافي",
+        json!([
+            { "account": "5100", "debit": "5000.00" },
+            { "account": "1100", "credit": "5000.00" },
+        ]),
+    )
+    .await;
+
+    // Revenue 1000.00 against expenses 5300.00: a loss, shown as a negative
+    // line that brings liabilities and equity down to the assets.
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        rows(&body["assets"]),
+        [
+            row("1000", 0, false, "45850.00"),
+            row("1100", 1, true, "44700.00"),
+            row("1200", 1, true, "1150.00"),
+        ]
+    );
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "45850.00", "150.00", "50000.00", "-4300.00", "45850.00", true
+        )
+    );
+
+    // A branch with expenses only: no revenue at all.
+    let branch2 = second_branch(&pool).await;
+    journal(
+        &s,
+        "2026-01-15",
+        Some(branch2),
+        "رأس مال الفرع",
+        json!([
+            { "account": "1100", "debit": "1000.00" },
+            { "account": "3100", "credit": "1000.00" },
+        ]),
+    )
+    .await;
+    journal(
+        &s,
+        "2026-02-01",
+        Some(branch2),
+        "إيجار الفرع",
+        json!([
+            { "account": "5100", "debit": "400.00" },
+            { "account": "1100", "credit": "400.00" },
+        ]),
+    )
+    .await;
+    let (status, body) = get(
+        &s,
+        &format!("/reports/balance-sheet?as_of=2026-03-31&branch_id={branch2}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_totals(&body),
+        totals("600.00", "0.00", "1000.00", "-400.00", "600.00", true)
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_reversal_nets_to_zero(pool: PgPool) {
+    let s = setup(&pool).await;
+    let (_, sale, _) = scenario(&s).await;
+    post_ok(
+        &s,
+        &format!("/journal/{sale}/reverse"),
+        json!({ "date": "2026-03-10", "memo": "عكس الفاتورة" }),
+    )
+    .await;
+
+    // The sale and its reversal are both in: receivables and VAT net to zero
+    // but stay listed, and the sale's revenue is gone from net income.
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_rows(&body),
+        (
+            vec![
+                row("1000", 0, false, "49700.00"),
+                row("1100", 1, true, "49700.00"),
+                row("1200", 1, true, "0.00"),
+            ],
+            vec![row("2000", 0, false, "0.00"), row("2100", 1, true, "0.00")],
+            vec![
+                row("3000", 0, false, "50000.00"),
+                row("3100", 1, true, "50000.00")
+            ],
+        )
+    );
+    assert_eq!(
+        sheet_totals(&body),
+        totals("49700.00", "0.00", "50000.00", "-300.00", "49700.00", true)
+    );
+
+    // Between the sale and its reversal the books still show the sale.
+    let (_, between) = get(&s, "/reports/balance-sheet?as_of=2026-03-09").await;
+    assert_eq!(
+        sheet_totals(&between),
+        totals("50850.00", "150.00", "50000.00", "700.00", "50850.00", true)
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_branch_filter(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+    let branch2 = second_branch(&pool).await;
+    // Branch 2 has a balanced set of books of its own: capital, a cash sale
+    // and rent.
+    journal(
+        &s,
+        "2026-01-15",
+        Some(branch2),
+        "فرع جدة: رأس المال",
+        json!([
+            { "account": "1100", "debit": "1000.00" },
+            { "account": "3100", "credit": "1000.00" },
+        ]),
+    )
+    .await;
+    journal(
+        &s,
+        "2026-02-20",
+        Some(branch2),
+        "فرع جدة: مبيعات",
+        json!([
+            { "account": "1100", "debit": "200.00" },
+            { "account": "4100", "credit": "200.00" },
+        ]),
+    )
+    .await;
+    journal(
+        &s,
+        "2026-02-21",
+        Some(branch2),
+        "فرع جدة: إيجار",
+        json!([
+            { "account": "5100", "debit": "20.00" },
+            { "account": "1100", "credit": "20.00" },
+        ]),
+    )
+    .await;
+
+    // Branch 1 only: unchanged by branch 2.
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31&branch_id=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["branch_id"], 1);
+    assert_eq!(
+        rows(&body["assets"]),
+        [
+            row("1000", 0, false, "50850.00"),
+            row("1100", 1, true, "49700.00"),
+            row("1200", 1, true, "1150.00"),
+        ]
+    );
+    assert_eq!(
+        sheet_totals(&body),
+        totals("50850.00", "150.00", "50000.00", "700.00", "50850.00", true)
+    );
+
+    // Branch 2 only: its own capital, liabilities none, 180.00 earned.
+    let (status, body) = get(
+        &s,
+        &format!("/reports/balance-sheet?as_of=2026-03-31&branch_id={branch2}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["branch_id"], branch2);
+    assert_eq!(
+        sheet_rows(&body),
+        (
+            vec![
+                row("1000", 0, false, "1180.00"),
+                row("1100", 1, true, "1180.00"),
+                row("1200", 1, true, "0.00"),
+            ],
+            vec![row("2000", 0, false, "0.00"), row("2100", 1, true, "0.00")],
+            vec![
+                row("3000", 0, false, "1000.00"),
+                row("3100", 1, true, "1000.00")
+            ],
+        )
+    );
+    assert_eq!(
+        sheet_totals(&body),
+        totals("1180.00", "0.00", "1000.00", "180.00", "1180.00", true)
+    );
+
+    // The branch and the date filter together: before the rent of branch 2.
+    let (_, early) = get(
+        &s,
+        &format!("/reports/balance-sheet?as_of=2026-02-20&branch_id={branch2}"),
+    )
+    .await;
+    assert_eq!(
+        sheet_totals(&early),
+        totals("1200.00", "0.00", "1000.00", "200.00", "1200.00", true)
+    );
+
+    // All branches together.
+    let (_, all) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    assert!(all["branch_id"].is_null());
+    assert_eq!(
+        sheet_totals(&all),
+        totals("52030.00", "150.00", "51000.00", "880.00", "52030.00", true)
+    );
+
+    // A closed branch stays readable.
+    sqlx::query("UPDATE branches SET is_active = false WHERE id = $1")
+        .bind(branch2)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = get(
+        &s,
+        &format!("/reports/balance-sheet?as_of=2026-03-31&branch_id={branch2}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_totals(&body),
+        totals("1180.00", "0.00", "1000.00", "180.00", "1180.00", true)
+    );
+}
+
+/// Inserts a branch (the seeded one has id 1) and returns its id.
+async fn branch_with_code(pool: &PgPool, code: &str) -> i64 {
+    sqlx::query_scalar("INSERT INTO branches (code, name_ar) VALUES ($1, $1) RETURNING id")
+        .bind(code)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Every place a balance sheet can leave `i64` halalas is a 422
+/// `amount_overflow`. Each case lives in a branch of its own (so the cases
+/// do not add up) and has a control that differs from the overflowing books
+/// only by one halala or by one entry: it must still be a 200 with exact
+/// totals.
+///
+/// Every entry is balanced, so `assets = liabilities + equity + net income`
+/// always holds as a number: in (a) that number itself is beyond `i64`, and
+/// (b) is the case where it fits but a partial sum on the way to it (the
+/// order is liabilities, equity, net income) does not. (c) is the net income
+/// subtraction itself; (d) to (f) overflow earlier still, in an account
+/// balance read from the database or in a group's roll-up.
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_overflow_422(pool: PgPool) {
+    let s = setup(&pool).await;
+    // Roots of their own, so that two huge balances do not meet in a roll-up.
+    add_account(&pool, "1500", "أصول أخرى", "asset", None, true).await;
+    add_account(&pool, "3500", "احتياطي", "equity", None, true).await;
+    let sheet = |branch: i64, as_of: &str| {
+        format!("/reports/balance-sheet?branch_id={branch}&as_of={as_of}")
+    };
+
+    // (a) The assets section total: two root asset accounts, 1000 (group of
+    // 1100) and 1500, each of 2^62 (46116860184273879.04). Each root fits and
+    // the other sections are small; their sum is one halala beyond `i64`.
+    let b = branch_with_code(&pool, "A").await;
+    insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "3100", HALF).await;
+    insert_raw_entry_in(&pool, b, "2026-01-02", "1500", "4100", HALF - 1).await;
+    // Control: assets 2^62 + (2^62 - 1) = `i64::MAX` exactly.
+    let (status, body) = get(&s, &sheet(b, "2026-01-02")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        rows(&body["assets"]),
+        [
+            row("1000", 0, false, "46116860184273879.04"),
+            row("1100", 1, true, "46116860184273879.04"),
+            row("1200", 1, true, "0.00"),
+            row("1500", 0, true, "46116860184273879.03"),
+        ]
+    );
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "92233720368547758.07",
+            "0.00",
+            "46116860184273879.04",
+            "46116860184273879.03",
+            "92233720368547758.07",
+            true
+        )
+    );
+    insert_raw_entry_in(&pool, b, "2026-01-03", "1500", "4100", 1).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-03")).await;
+    assert_overflow(status, &body);
+
+    // (b) The liabilities + equity + net income sum. Assets fit (they end
+    // at `i64::MAX`), liabilities, equity and net income each fit, but
+    // liabilities + equity is 2^63 before the one-halala loss is added.
+    let b = branch_with_code(&pool, "B").await;
+    insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "3100", HALF).await;
+    insert_raw_entry_in(&pool, b, "2026-01-02", "1500", "2100", HALF - 1).await;
+    insert_raw_entry_in(&pool, b, "2026-01-03", "5100", "1500", 1).await;
+    // Control: liabilities 2^62 - 1, so liabilities + equity is `i64::MAX`.
+    let (status, body) = get(&s, &sheet(b, "2026-01-03")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "92233720368547758.06",
+            "46116860184273879.03",
+            "46116860184273879.04",
+            "-0.01",
+            "92233720368547758.06",
+            true
+        )
+    );
+    insert_raw_entry_in(&pool, b, "2026-01-04", "1500", "2100", 1).await;
+    // One halala more liabilities: assets are `i64::MAX` now (they still
+    // fit), as do liabilities and equity alone and the net income of -0.01;
+    // only liabilities + equity, 2^63, is beyond `i64`.
+    let (status, body) = get(&s, &sheet(b, "2026-01-04")).await;
+    assert_overflow(status, &body);
+
+    // (c) Net income: revenue 9e18 against expenses of -(i64::MAX - 9e18)
+    // (a credit to an expense account). Assets and liabilities fit.
+    let b = branch_with_code(&pool, "C").await;
+    insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "4100", HUGE).await;
+    insert_raw_entry_in(&pool, b, "2026-01-02", "2100", "5100", i64::MAX - HUGE).await;
+    // Control: net income is exactly `i64::MAX`; the liabilities are
+    // negative (a debit), which brings the sum back to the assets.
+    let (status, body) = get(&s, &sheet(b, "2026-01-02")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "90000000000000000.00",
+            "-2233720368547758.07",
+            "0.00",
+            "92233720368547758.07",
+            "90000000000000000.00",
+            true
+        )
+    );
+    insert_raw_entry_in(&pool, b, "2026-01-03", "2100", "5100", 1).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-03")).await;
+    assert_overflow(status, &body);
+
+    // (d) The database's own sum of a balance-sheet account (2 x 9e18 debits
+    // of one asset account).
+    let b = branch_with_code(&pool, "D").await;
+    insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "2100", HUGE).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-01")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "90000000000000000.00",
+            "90000000000000000.00",
+            "0.00",
+            "0.00",
+            "90000000000000000.00",
+            true
+        )
+    );
+    insert_raw_entry_in(&pool, b, "2026-01-02", "1100", "3100", HUGE).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-02")).await;
+    assert_overflow(status, &body);
+
+    // (e) The database's sum of a revenue account, read for net income only
+    // (2 x 9e18 credits; the two assets that balance them fit).
+    let b = branch_with_code(&pool, "E").await;
+    insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "4100", HUGE).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-01")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["net_income"], "90000000000000000.00");
+    insert_raw_entry_in(&pool, b, "2026-01-02", "1500", "4100", HUGE).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-02")).await;
+    assert_overflow(status, &body);
+
+    // (f) A group's roll-up: two sibling asset accounts under 1000 of 2^62
+    // each (balanced by two different equity roots).
+    let b = branch_with_code(&pool, "F").await;
+    insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "3100", HALF).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-01")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["assets"]["total"], "46116860184273879.04");
+    insert_raw_entry_in(&pool, b, "2026-01-02", "1200", "3500", HALF).await;
+    let (status, body) = get(&s, &sheet(b, "2026-01-02")).await;
+    assert_overflow(status, &body);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_bad_params_422(pool: PgPool) {
+    let s = setup(&pool).await;
+    scenario(&s).await;
+
+    let cases = [
+        ("/reports/balance-sheet?as_of=2026-02-30", "invalid_date"),
+        ("/reports/balance-sheet?as_of=2026-1-05", "invalid_date"),
+        ("/reports/balance-sheet?as_of=", "invalid_date"),
+        ("/reports/balance-sheet?as_of=yesterday", "invalid_date"),
+        // Malformed query string: a repeated parameter.
+        (
+            "/reports/balance-sheet?as_of=2026-03-31&as_of=2026-03-30",
+            "invalid_body",
+        ),
+    ];
+    for (uri, code) in cases {
+        let (status, body) = get(&s, uri).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+        assert_eq!(body["code"], code, "{uri}: {body}");
+        assert!(!body["message_ar"].as_str().unwrap().is_empty());
+    }
+
+    for branch in ["999", "abc", "-1", "99999999999999999999"] {
+        for uri in [
+            format!("/reports/balance-sheet?branch_id={branch}"),
+            format!("/reports/balance-sheet?as_of=2026-03-31&branch_id={branch}"),
+        ] {
+            let (status, body) = get(&s, &uri).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+            assert_eq!(body["code"], "unknown_branch", "{uri}: {body}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_without_permission_403_audited(pool: PgPool) {
+    let s = setup(&pool).await;
+    sqlx::query("INSERT INTO roles (name) VALUES ('clerk')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role_id, permission)
+         SELECT id, 'journal.post' FROM roles WHERE name = 'clerk'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let clerk = create_user(&pool, "omar", "o-pass-123", "clerk", true).await;
+    let token = login_token(&s.app, "omar", "o-pass-123").await;
+
+    // Even a malformed query is a 403 first.
+    let uris = [
+        "/reports/balance-sheet",
+        "/reports/balance-sheet?as_of=2026-03-31",
+        "/reports/balance-sheet?as_of=garbage&branch_id=zzz",
+        "/reports/balance-sheet?as_of=2026-03-31&as_of=2026-03-30",
+    ];
+    for uri in uris {
+        let (status, body) = send(
+            &s.app,
+            Request::get(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        assert_eq!(body["code"], "forbidden");
+    }
+
+    let denied: Vec<(Option<i64>, Value)> = sqlx::query_as(
+        "SELECT user_id, details FROM audit_log WHERE action = 'auth.forbidden' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(denied.len(), uris.len());
+    for (user, details) in denied {
+        assert_eq!(user, Some(clerk));
+        assert_eq!(details, json!({ "permission": "reports.read" }));
+    }
+    assert_eq!(count_audit(&pool, "journal.post").await, 0);
+
+    // No token at all is a 401.
+    let (status, _) = send(
+        &s.app,
+        Request::get("/reports/balance-sheet")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn balance_sheet_empty_books_200_balanced(pool: PgPool) {
+    let s = setup(&pool).await;
+    let expected = |as_of: Value| {
+        json!({
+            "as_of": as_of,
+            "branch_id": null,
+            "assets": {
+                "rows": [
+                    { "code": "1000", "name_ar": "الأصول", "depth": 0,
+                      "postable": false, "amount": "0.00" },
+                    { "code": "1100", "name_ar": "الصندوق", "depth": 1,
+                      "postable": true, "amount": "0.00" },
+                    { "code": "1200", "name_ar": "العملاء", "depth": 1,
+                      "postable": true, "amount": "0.00" },
+                ],
+                "total": "0.00",
+            },
+            "liabilities": {
+                "rows": [
+                    { "code": "2000", "name_ar": "الخصوم", "depth": 0,
+                      "postable": false, "amount": "0.00" },
+                    { "code": "2100", "name_ar": "ضريبة القيمة المضافة", "depth": 1,
+                      "postable": true, "amount": "0.00" },
+                ],
+                "total": "0.00",
+            },
+            "equity": {
+                "rows": [
+                    { "code": "3000", "name_ar": "حقوق الملكية", "depth": 0,
+                      "postable": false, "amount": "0.00" },
+                    { "code": "3100", "name_ar": "رأس المال", "depth": 1,
+                      "postable": true, "amount": "0.00" },
+                ],
+                "total": "0.00",
+            },
+            "net_income": "0.00",
+            "total_liabilities_and_equity": "0.00",
+            "balanced": true,
+        })
+    };
+
+    // No entries at all: every account is still listed, at zero.
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2026-03-31").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, expected(json!("2026-03-31")));
+    let (status, body) = get(&s, "/reports/balance-sheet").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, expected(Value::Null));
+
+    // Entries that all lie after `as_of` leave the sheet just as empty.
+    scenario(&s).await;
+    let (status, body) = get(&s, "/reports/balance-sheet?as_of=2025-12-31").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, expected(json!("2025-12-31")));
 }

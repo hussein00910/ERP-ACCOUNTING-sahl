@@ -1,4 +1,5 @@
-//! Financial statements built from the chart hierarchy: the income statement.
+//! Financial statements built from the chart hierarchy: the income statement
+//! and the balance sheet.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +20,7 @@ use crate::{
     accounts::{load_chart_from, parse_kind},
     auth::AuthUser,
     error::ApiError,
+    journal::parse_date,
     state::AppState,
 };
 
@@ -171,5 +173,92 @@ pub async fn income_statement(
         "revenue": { "rows": revenue_rows, "total": revenue_total.to_string() },
         "expenses": { "rows": expense_rows, "total": expense_total.to_string() },
         "net_income": net_income.to_string(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct BalanceSheetQuery {
+    /// `YYYY-MM-DD`: only entries dated on or before it count (inclusive).
+    as_of: Option<String>,
+    branch_id: Option<String>,
+}
+
+/// `GET /reports/balance-sheet?as_of=&branch_id=`: assets, liabilities and
+/// equity of the entries dated on or before `as_of` (optional, like the
+/// trial balance's; absent means all dates and is echoed as `null`), rolled
+/// up the chart hierarchy exactly like the income statement: every account of
+/// those three kinds is listed, depth-first in code order, at zero if it has
+/// no lines; a group's amount includes its descendants and each section's
+/// `total` is the sum of its top-level accounts. Amounts are on the account's
+/// normal side, so a liability that was overpaid is negative. No revenue or
+/// expense account is listed.
+///
+/// There is no period closing yet, so revenue and expenses are never moved
+/// into equity. Instead `net_income` is the revenue of every entry up to
+/// `as_of` minus its expenses (the whole history, never a period: there is no
+/// `from`; negative for a cumulative loss) and is shown as a line of its own
+/// beside equity. `total_liabilities_and_equity` is liabilities plus equity
+/// plus `net_income`, and `balanced` says it equals the assets. Every entry
+/// balances and an entry has one date and one branch, so `balanced` is true
+/// on any ledger the API can produce (empty books and loss years included);
+/// it exists to make the report prove itself.
+///
+/// Reversed entries stay in the books: an entry and its reversal both count.
+/// The chart and all balances are read on one snapshot, so they always
+/// agree. Any amount (a balance, a roll-up, a section total, `net_income`,
+/// or a partial sum on the way to `total_liabilities_and_equity`, which is
+/// taken in that order) that does not fit `i64` halalas is a 422
+/// `amount_overflow`.
+pub async fn balance_sheet(
+    user: AuthUser,
+    State(state): State<AppState>,
+    query: Result<Query<BalanceSheetQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    user.authorize(&state.pool, READ_PERMISSION).await?;
+    let Query(query) = query.map_err(|r| query_rejected(&r))?;
+
+    let as_of: Option<Date> = query.as_of.as_deref().map(parse_date).transpose()?;
+    let branch = parse_branch_id(query.branch_id.as_deref())?;
+
+    let mut tx = read_tx(&state.pool).await?;
+    ensure_branch_exists(&mut tx, branch).await?;
+    let chart = load_chart_from(&mut *tx).await?;
+    let mut balances = natural_balances(
+        &mut tx,
+        &["asset", "liability", "equity"],
+        None,
+        as_of,
+        branch,
+    )
+    .await?;
+    // Net income is cumulative: the same `as_of` and branch, but no `from`.
+    let earnings = natural_balances(&mut tx, &["revenue", "expense"], None, as_of, branch).await?;
+    tx.commit().await?;
+    // The two maps never share an account (a code has one kind), so one
+    // roll-up of the whole chart serves both.
+    balances.extend(earnings);
+
+    let rolled = rollup(&chart, &balances).ok_or(OVERFLOW)?;
+    let (asset_rows, assets_total) = section(&rolled, AccountKind::Asset)?;
+    let (liability_rows, liabilities_total) = section(&rolled, AccountKind::Liability)?;
+    let (equity_rows, equity_total) = section(&rolled, AccountKind::Equity)?;
+    // Only the totals of revenue and expenses are wanted, not their rows.
+    let (_, revenue_total) = section(&rolled, AccountKind::Revenue)?;
+    let (_, expense_total) = section(&rolled, AccountKind::Expense)?;
+    let net_income = revenue_total.checked_sub(expense_total).ok_or(OVERFLOW)?;
+    let total_liabilities_and_equity = liabilities_total
+        .checked_add(equity_total)
+        .and_then(|sum| sum.checked_add(net_income))
+        .ok_or(OVERFLOW)?;
+
+    Ok(Json(json!({
+        "as_of": as_of.map(|d| d.to_string()),
+        "branch_id": branch,
+        "assets": { "rows": asset_rows, "total": assets_total.to_string() },
+        "liabilities": { "rows": liability_rows, "total": liabilities_total.to_string() },
+        "equity": { "rows": equity_rows, "total": equity_total.to_string() },
+        "net_income": net_income.to_string(),
+        "total_liabilities_and_equity": total_liabilities_and_equity.to_string(),
+        "balanced": assets_total == total_liabilities_and_equity,
     })))
 }

@@ -1,5 +1,5 @@
-//! Read-only reports: trial balance, account statement, general ledger and income statement.
-//! Later reports follow the same rules.
+//! Read-only reports: trial balance, account statement, general ledger, income statement
+//! and balance sheet. Later reports follow the same rules.
 //!
 //! Every report requires `reports.read`, checked with [`AuthUser::authorize`] before
 //! any query parameter is looked at (so a missing permission is a 403 even
@@ -25,7 +25,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 mod financial;
 mod ledger;
 
-pub use financial::income_statement;
+pub use financial::{balance_sheet, income_statement};
 pub use ledger::general_ledger;
 
 use crate::{

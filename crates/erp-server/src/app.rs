@@ -23,6 +23,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/reports/general-ledger", get(reports::general_ledger))
         .route("/reports/income-statement", get(reports::income_statement))
+        .route("/reports/balance-sheet", get(reports::balance_sheet))
         .route("/vouchers/receipt", post(vouchers::receipt))
         .route("/vouchers/payment", post(vouchers::payment))
         .with_state(state)
