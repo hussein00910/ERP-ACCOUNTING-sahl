@@ -15,14 +15,14 @@ const UNIQUE_VIOLATION: &str = "23505";
 
 /// Length limits, in characters. Keep in step with the Arabic messages for
 /// `invalid_code` / `invalid_name` in `error.rs`.
-const CODE_MAX_CHARS: usize = 32;
+pub(crate) const CODE_MAX_CHARS: usize = 32;
 const NAME_MAX_CHARS: usize = 200;
 
 /// True when `s` has no control characters (NUL, newlines, ...) and is at
 /// most `max_chars` characters long. Ordinary Unicode, Arabic included, passes.
 /// Postgres rejects NUL in text and jsonb, so this keeps bad input from
 /// reaching the database as a 500.
-fn text_ok(s: &str, max_chars: usize) -> bool {
+pub(crate) fn text_ok(s: &str, max_chars: usize) -> bool {
     s.chars().count() <= max_chars && !s.chars().any(char::is_control)
 }
 
@@ -98,7 +98,7 @@ fn corrupt(reason: &str, code: &str) -> ApiError {
     ApiError::Internal
 }
 
-async fn load_chart_from<'e>(executor: impl PgExecutor<'e>) -> Result<Chart, ApiError> {
+pub(crate) async fn load_chart_from<'e>(executor: impl PgExecutor<'e>) -> Result<Chart, ApiError> {
     let rows: Vec<AccountOut> = sqlx::query_as(SELECT_ACCOUNTS).fetch_all(executor).await?;
 
     let mut pending = Vec::with_capacity(rows.len());

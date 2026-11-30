@@ -37,7 +37,7 @@ impl ApiError {
                 "not_found",
                 "العنصر المطلوب غير موجود",
             ),
-            Self::Conflict(code) => (StatusCode::CONFLICT, code, "تعارض مع حالة البيانات الحالية"),
+            Self::Conflict(code) => (StatusCode::CONFLICT, code, conflict_message(code)),
             Self::Unprocessable(code) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 code,
@@ -67,11 +67,37 @@ fn unprocessable_message(code: &str) -> &'static str {
         "kind_mismatch" => "يجب أن يكون نوع الحساب مطابقًا لنوع الحساب الأب",
         "unknown_parent" => "الحساب الأب غير موجود",
         "parent_not_group" => "الحساب الأب ليس حساب مجموعة، ولا يمكن إضافة حسابات تحته",
+        // Journal entries (journal.rs). Limits mirror MEMO_MAX_CHARS / MAX_LINES there.
+        "invalid_date" => "التاريخ غير صالح: يجب أن يكون تاريخًا صحيحًا بالصيغة YYYY-MM-DD",
+        "invalid_amount" => {
+            "المبلغ غير صالح: يجب أن يكون رقمًا موجبًا بخانتين عشريتين على الأكثر، مثل 1150.00"
+        }
+        "invalid_line" => "كل سطر في القيد يجب أن يحمل مبلغًا موجبًا في جانب واحد فقط: مدين أو دائن",
+        "unknown_branch" => "الفرع غير موجود أو غير نشط",
+        "invalid_memo" => "البيان غير صالح: يجب ألا يتجاوز 500 حرف وألا يحتوي على أحرف تحكم",
+        "too_many_lines" => "عدد أسطر القيد كبير جدًا: الحد الأقصى 500 سطر",
+        "too_few_lines" => "القيد يجب أن يحتوي على سطرين على الأقل",
+        "unknown_account" => "أحد الحسابات المذكورة في القيد غير موجود في دليل الحسابات",
+        "not_postable" => "لا يمكن الترحيل إلى حساب مجموعة؛ اختر حسابًا فرعيًا قابلًا للترحيل",
+        "unbalanced" => "القيد غير متوازن: يجب أن يتساوى مجموع المدين مع مجموع الدائن",
+        "amount_overflow" => "مجموع مبالغ القيد يتجاوز الحد المسموح به",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
 
 const UNPROCESSABLE_FALLBACK: &str = "تعذّر تنفيذ الطلب لأن البيانات المرسلة غير صالحة";
+
+/// Arabic message for each 409 `code`; unknown codes get a neutral fallback.
+fn conflict_message(code: &str) -> &'static str {
+    match code {
+        "duplicate_code" => "رمز الحساب مستخدم من قبل",
+        "already_reversed" => "تم عكس هذا القيد من قبل، ولا يمكن عكسه مرة أخرى",
+        "cannot_reverse_reversal" => "هذا القيد هو قيد عكسي بنفسه، ولا يمكن عكسه",
+        _ => CONFLICT_FALLBACK,
+    }
+}
+
+const CONFLICT_FALLBACK: &str = "تعارض مع حالة البيانات الحالية";
 
 impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
@@ -116,6 +142,17 @@ mod tests {
             "kind_mismatch",
             "unknown_parent",
             "parent_not_group",
+            "invalid_date",
+            "invalid_amount",
+            "invalid_line",
+            "unknown_branch",
+            "invalid_memo",
+            "too_many_lines",
+            "too_few_lines",
+            "unknown_account",
+            "not_postable",
+            "unbalanced",
+            "amount_overflow",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -127,6 +164,22 @@ mod tests {
             unprocessable_message("some_future_code"),
             UNPROCESSABLE_FALLBACK
         );
+    }
+
+    #[test]
+    fn every_conflict_code_has_a_specific_message() {
+        let codes = [
+            "duplicate_code",
+            "already_reversed",
+            "cannot_reverse_reversal",
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for code in codes {
+            let message = conflict_message(code);
+            assert_ne!(message, CONFLICT_FALLBACK, "{code} has no message");
+            assert!(seen.insert(message), "{code} shares its message");
+        }
+        assert_eq!(conflict_message("some_future_code"), CONFLICT_FALLBACK);
     }
 
     #[tokio::test]
