@@ -13,6 +13,19 @@ use crate::{audit::audit, auth::AuthUser, error::ApiError, json::ApiJson, state:
 /// Postgres SQLSTATE for `unique_violation`.
 const UNIQUE_VIOLATION: &str = "23505";
 
+/// Length limits, in characters. Keep in step with the Arabic messages for
+/// `invalid_code` / `invalid_name` in `error.rs`.
+const CODE_MAX_CHARS: usize = 32;
+const NAME_MAX_CHARS: usize = 200;
+
+/// True when `s` has no control characters (NUL, newlines, ...) and is at
+/// most `max_chars` characters long. Ordinary Unicode, Arabic included, passes.
+/// Postgres rejects NUL in text and jsonb, so this keeps bad input from
+/// reaching the database as a 500.
+fn text_ok(s: &str, max_chars: usize) -> bool {
+    s.chars().count() <= max_chars && !s.chars().any(char::is_control)
+}
+
 fn kind_str(kind: AccountKind) -> &'static str {
     match kind {
         AccountKind::Asset => "asset",
@@ -173,14 +186,29 @@ pub async fn create(
     let kind = parse_kind(&req.kind).ok_or(ApiError::Unprocessable("invalid_kind"))?;
     let code = req.code.trim().to_string();
     let name_ar = req.name_ar.trim().to_string();
-    if name_ar.is_empty() {
-        return Err(ApiError::Unprocessable("empty_name"));
-    }
     let name_en = req
         .name_en
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty());
     let parent_code = req.parent_code.map(|p| p.trim().to_string());
+
+    if !text_ok(&code, CODE_MAX_CHARS)
+        || parent_code
+            .as_deref()
+            .is_some_and(|p| !text_ok(p, CODE_MAX_CHARS))
+    {
+        return Err(ApiError::Unprocessable("invalid_code"));
+    }
+    if !text_ok(&name_ar, NAME_MAX_CHARS)
+        || name_en
+            .as_deref()
+            .is_some_and(|n| !text_ok(n, NAME_MAX_CHARS))
+    {
+        return Err(ApiError::Unprocessable("invalid_name"));
+    }
+    if name_ar.is_empty() {
+        return Err(ApiError::Unprocessable("empty_name"));
+    }
     let postable = req.postable.unwrap_or(true);
 
     let mut tx = state.pool.begin().await?;
@@ -246,6 +274,17 @@ pub async fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_ok_rejects_control_chars_and_long_text() {
+        assert!(text_ok("1100-أ", CODE_MAX_CHARS));
+        assert!(text_ok("الصندوق الرئيسي", NAME_MAX_CHARS));
+        assert!(text_ok(&"أ".repeat(CODE_MAX_CHARS), CODE_MAX_CHARS));
+        assert!(!text_ok(&"أ".repeat(CODE_MAX_CHARS + 1), CODE_MAX_CHARS));
+        assert!(!text_ok("a\0b", NAME_MAX_CHARS));
+        assert!(!text_ok("a\nb", NAME_MAX_CHARS));
+        assert!(!text_ok("a\u{7f}", NAME_MAX_CHARS));
+    }
 
     #[test]
     fn kind_strings_round_trip() {

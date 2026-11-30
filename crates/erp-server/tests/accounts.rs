@@ -237,6 +237,95 @@ async fn rule_violations_have_specific_codes(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn control_characters_and_overlong_text_are_422_not_500(pool: PgPool) {
+    let s = setup(&pool).await;
+    post_account(
+        &s,
+        json!({ "code": "1000", "name_ar": "الأصول", "kind": "asset", "postable": false }),
+    )
+    .await;
+
+    let long_code = "9".repeat(33);
+    let huge_code = "9".repeat(5000);
+    let long_name = "أ".repeat(201);
+    let cases = [
+        (
+            json!({ "code": "12\u{0}0", "name_ar": "س", "kind": "asset" }),
+            "invalid_code",
+        ),
+        (
+            json!({ "code": "1200", "name_ar": "س\u{0}", "kind": "asset" }),
+            "invalid_name",
+        ),
+        (
+            json!({ "code": "1200", "name_ar": "س", "name_en": "a\u{0}b", "kind": "asset" }),
+            "invalid_name",
+        ),
+        (
+            json!({ "code": "1200", "name_ar": "س", "kind": "asset", "parent_code": "10\u{0}0" }),
+            "invalid_code",
+        ),
+        (
+            json!({ "code": "1200", "name_ar": "س\nص", "kind": "asset" }),
+            "invalid_name",
+        ),
+        (
+            json!({ "code": long_code, "name_ar": "س", "kind": "asset" }),
+            "invalid_code",
+        ),
+        (
+            json!({ "code": huge_code, "name_ar": "س", "kind": "asset" }),
+            "invalid_code",
+        ),
+        (
+            json!({ "code": "1200", "name_ar": long_name, "kind": "asset" }),
+            "invalid_name",
+        ),
+        (
+            json!({ "code": "1200", "name_ar": "س", "name_en": "e".repeat(201), "kind": "asset" }),
+            "invalid_name",
+        ),
+        (
+            json!({ "code": "1200", "name_ar": "س", "kind": "asset", "parent_code": "9".repeat(33) }),
+            "invalid_code",
+        ),
+    ];
+    for (body, expected) in cases {
+        let (status, response) = post_account(&s, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{expected}");
+        assert_eq!(response["code"], expected);
+    }
+    assert_eq!(account_count(&pool).await, 1);
+    assert_eq!(count_audit(&pool, "accounts.create").await, 1);
+
+    // Limits are inclusive, and Arabic text is fine.
+    let (status, _) = post_account(
+        &s,
+        json!({ "code": "9".repeat(32), "name_ar": "أ".repeat(200),
+                "name_en": "e".repeat(200), "kind": "asset" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn unprocessable_messages_depend_on_the_code(pool: PgPool) {
+    let s = setup(&pool).await;
+    let (_, kind) = post_account(&s, json!({ "code": "1", "name_ar": "س", "kind": "x" })).await;
+    let (_, name) = post_account(&s, json!({ "code": "1", "name_ar": " ", "kind": "asset" })).await;
+    let (_, body) = post_account(&s, json!({ "code": "1" })).await;
+    assert_eq!(kind["code"], "invalid_kind");
+    assert_eq!(name["code"], "empty_name");
+    assert_eq!(body["code"], "invalid_body");
+    let messages = [
+        &kind["message_ar"],
+        &name["message_ar"],
+        &body["message_ar"],
+    ];
+    assert!(messages[0] != messages[1] && messages[1] != messages[2] && messages[0] != messages[2]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn list_is_ordered_by_code_and_open_to_any_user(pool: PgPool) {
     let s = setup(&pool).await;
     // Created out of order on purpose.

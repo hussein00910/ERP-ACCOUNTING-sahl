@@ -41,7 +41,7 @@ impl ApiError {
             Self::Unprocessable(code) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 code,
-                "تعذر معالجة الطلب لمخالفته القواعد المحاسبية",
+                unprocessable_message(code),
             ),
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -51,6 +51,27 @@ impl ApiError {
         }
     }
 }
+
+/// Arabic message for each 422 `code`. Add a row here whenever a new
+/// `ApiError::Unprocessable` code is introduced; unknown codes get a neutral
+/// fallback.
+fn unprocessable_message(code: &str) -> &'static str {
+    match code {
+        "invalid_body" => "البيانات المرسلة غير صالحة أو ناقصة",
+        "invalid_kind" => "نوع الحساب غير صالح",
+        "empty_code" => "رمز الحساب مطلوب",
+        "empty_name" => "اسم الحساب بالعربية مطلوب",
+        // Limits mirror CODE_MAX_CHARS / NAME_MAX_CHARS in accounts.rs.
+        "invalid_code" => "رمز الحساب غير صالح: يجب ألا يتجاوز 32 حرفًا وألا يحتوي على أحرف تحكم",
+        "invalid_name" => "اسم الحساب غير صالح: يجب ألا يتجاوز 200 حرف وألا يحتوي على أحرف تحكم",
+        "kind_mismatch" => "يجب أن يكون نوع الحساب مطابقًا لنوع الحساب الأب",
+        "unknown_parent" => "الحساب الأب غير موجود",
+        "parent_not_group" => "الحساب الأب ليس حساب مجموعة، ولا يمكن إضافة حسابات تحته",
+        _ => UNPROCESSABLE_FALLBACK,
+    }
+}
+
+const UNPROCESSABLE_FALLBACK: &str = "تعذّر تنفيذ الطلب لأن البيانات المرسلة غير صالحة";
 
 impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
@@ -80,6 +101,32 @@ mod tests {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[test]
+    fn every_unprocessable_code_has_a_specific_message() {
+        // All 422 codes the server produces so far.
+        let codes = [
+            "invalid_body",
+            "invalid_kind",
+            "empty_code",
+            "empty_name",
+            "invalid_code",
+            "invalid_name",
+            "kind_mismatch",
+            "unknown_parent",
+            "parent_not_group",
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for code in codes {
+            let message = unprocessable_message(code);
+            assert_ne!(message, UNPROCESSABLE_FALLBACK, "{code} has no message");
+            assert!(seen.insert(message), "{code} shares its message");
+        }
+        assert_eq!(
+            unprocessable_message("some_future_code"),
+            UNPROCESSABLE_FALLBACK
+        );
     }
 
     #[tokio::test]
