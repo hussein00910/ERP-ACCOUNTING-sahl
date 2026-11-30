@@ -2,6 +2,18 @@
 -- Amounts are stored as integer halalas (1 SAR = 100 halalas); no floats.
 -- Posted journal data is append-only: corrections are made by reversal entries.
 
+CREATE TABLE branches (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code       TEXT    NOT NULL UNIQUE CHECK (btrim(code) <> ''),
+    name_ar    TEXT    NOT NULL CHECK (btrim(name_ar) <> ''),
+    name_en    TEXT,
+    is_active  BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Every installation starts with one branch, so a single-branch business needs no setup.
+INSERT INTO branches (code, name_ar, name_en) VALUES ('01', 'الفرع الرئيسي', 'Main branch');
+
 CREATE TABLE accounts (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     code        TEXT    NOT NULL UNIQUE CHECK (btrim(code) <> ''),
@@ -19,7 +31,12 @@ CREATE INDEX accounts_parent_idx ON accounts (parent_id);
 CREATE TABLE journal_entries (
     id                BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     entry_date        DATE   NOT NULL,
+    branch_id         BIGINT NOT NULL REFERENCES branches (id),
     memo              TEXT   NOT NULL DEFAULT '',
+    -- What produced the entry: 'manual', or later an invoice, voucher, POS shift...
+    -- source_id then points at that document so it can be linked to its entry.
+    source_type       TEXT   NOT NULL DEFAULT 'manual' CHECK (btrim(source_type) <> ''),
+    source_id         BIGINT,
     -- Set when this entry reverses another one. One reversal per entry at most.
     reverses_entry_id BIGINT UNIQUE REFERENCES journal_entries (id),
     created_by        BIGINT, -- will reference users(id) once the users table exists
@@ -27,6 +44,8 @@ CREATE TABLE journal_entries (
 );
 
 CREATE INDEX journal_entries_date_idx ON journal_entries (entry_date);
+CREATE INDEX journal_entries_branch_date_idx ON journal_entries (branch_id, entry_date);
+CREATE INDEX journal_entries_source_idx ON journal_entries (source_type, source_id);
 
 CREATE TABLE journal_lines (
     id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -129,3 +148,16 @@ SELECT a.id,
 FROM accounts a
 JOIN journal_lines l ON l.account_id = a.id
 GROUP BY a.id, a.code, a.name_ar;
+
+-- Same, split by branch (net balance per account within each branch).
+CREATE VIEW trial_balance_by_branch AS
+SELECT e.branch_id,
+       a.id AS account_id,
+       a.code,
+       a.name_ar,
+       GREATEST(SUM(l.debit_halalas) - SUM(l.credit_halalas), 0)  AS debit_balance_halalas,
+       GREATEST(SUM(l.credit_halalas) - SUM(l.debit_halalas), 0)  AS credit_balance_halalas
+FROM journal_lines l
+JOIN journal_entries e ON e.id = l.entry_id
+JOIN accounts a ON a.id = l.account_id
+GROUP BY e.branch_id, a.id, a.code, a.name_ar;

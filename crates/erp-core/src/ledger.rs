@@ -4,7 +4,7 @@
 //! posting a reversal, which keeps a complete audit trail.
 
 use crate::account::{Chart, Side};
-use crate::journal::{Date, EntryId, JournalEntry, JournalError, JournalLine};
+use crate::journal::{BranchId, Date, EntryId, JournalEntry, JournalError, JournalLine};
 use crate::money::Money;
 use std::collections::{BTreeMap, HashSet};
 
@@ -98,6 +98,7 @@ impl Ledger {
         if self.reversed.contains(&id) {
             return Err(JournalError::AlreadyReversed(id));
         }
+        let branch = original.entry.branch;
         let lines: Vec<JournalLine> = original
             .entry
             .lines
@@ -111,6 +112,7 @@ impl Ledger {
             .collect();
         let reversal = JournalEntry {
             date,
+            branch,
             memo: memo.into(),
             lines,
         };
@@ -119,9 +121,17 @@ impl Ledger {
         Ok(new_id)
     }
 
-    fn totals_by_account(&self) -> Result<BTreeMap<&str, (Money, Money)>, JournalError> {
+    /// Debit and credit totals per account, for one branch or for all of them.
+    fn totals_by_account(
+        &self,
+        branch: Option<BranchId>,
+    ) -> Result<BTreeMap<&str, (Money, Money)>, JournalError> {
         let mut totals: BTreeMap<&str, (Money, Money)> = BTreeMap::new();
-        for posted in &self.entries {
+        for posted in self
+            .entries
+            .iter()
+            .filter(|p| branch.is_none_or(|b| p.entry.branch == b))
+        {
             for line in &posted.entry.lines {
                 let slot = totals
                     .entry(line.account.as_str())
@@ -139,13 +149,13 @@ impl Ledger {
         Ok(totals)
     }
 
-    /// Balance of one account, positive when it sits on its normal side.
+    /// Balance of one account across all branches, positive when it sits on its normal side.
     pub fn account_balance(&self, code: &str) -> Result<Money, JournalError> {
         let account = self
             .chart
             .get(code)
             .ok_or_else(|| JournalError::UnknownAccount(code.to_string()))?;
-        let totals = self.totals_by_account()?;
+        let totals = self.totals_by_account(None)?;
         let (debit, credit) = totals
             .get(code)
             .copied()
@@ -158,11 +168,12 @@ impl Ledger {
     }
 
     /// Net balance per account that has activity, split into debit/credit columns.
-    pub fn trial_balance(&self) -> Result<TrialBalance, JournalError> {
+    /// `None` covers all branches; `Some(id)` restricts it to one branch.
+    pub fn trial_balance(&self, branch: Option<BranchId>) -> Result<TrialBalance, JournalError> {
         let mut rows = Vec::new();
         let mut total_debit = Money::ZERO;
         let mut total_credit = Money::ZERO;
-        for (code, (debit, credit)) in self.totals_by_account()? {
+        for (code, (debit, credit)) in self.totals_by_account(branch)? {
             let net = debit.checked_sub(credit).ok_or(JournalError::Overflow)?;
             let (debit_balance, credit_balance) = if net.is_negative() {
                 (
@@ -288,6 +299,7 @@ mod tests {
     fn sale_entry() -> JournalEntry {
         JournalEntry {
             date: date(30),
+            branch: BranchId(1),
             memo: "فاتورة مبيعات".into(),
             lines: vec![
                 JournalLine::debit("1200", m("1150.00")),
@@ -301,7 +313,7 @@ mod tests {
     fn posts_balanced_entry_and_trial_balance_balances() {
         let mut ledger = sample_ledger();
         ledger.post(sale_entry()).unwrap();
-        let tb = ledger.trial_balance().unwrap();
+        let tb = ledger.trial_balance(None).unwrap();
         assert!(tb.is_balanced());
         assert_eq!(tb.total_debit, m("1150.00"));
         assert_eq!(tb.rows.len(), 3);
@@ -350,6 +362,7 @@ mod tests {
 
         let single = JournalEntry {
             date: date(30),
+            branch: BranchId(1),
             memo: String::new(),
             lines: vec![JournalLine::debit("1100", m("10.00"))],
         };
@@ -357,6 +370,7 @@ mod tests {
 
         let zero = JournalEntry {
             date: date(30),
+            branch: BranchId(1),
             memo: String::new(),
             lines: vec![
                 JournalLine::debit("1100", Money::ZERO),
@@ -370,6 +384,7 @@ mod tests {
 
         let both_sides = JournalEntry {
             date: date(30),
+            branch: BranchId(1),
             memo: String::new(),
             lines: vec![
                 JournalLine {
@@ -388,6 +403,7 @@ mod tests {
 
         let negative = JournalEntry {
             date: date(30),
+            branch: BranchId(1),
             memo: String::new(),
             lines: vec![
                 JournalLine::debit("1100", m("-5.00")),
@@ -409,7 +425,7 @@ mod tests {
         assert_eq!(ledger.entries()[1].reverses, Some(id));
         assert_eq!(rev, EntryId(2));
         assert_eq!(ledger.account_balance("1200").unwrap(), Money::ZERO);
-        let tb = ledger.trial_balance().unwrap();
+        let tb = ledger.trial_balance(None).unwrap();
         assert!(tb.is_balanced());
         assert_eq!(tb.total_debit, Money::ZERO);
     }
@@ -441,6 +457,7 @@ mod tests {
         ledger
             .post(JournalEntry {
                 date: date(30),
+                branch: BranchId(1),
                 memo: "سند قبض".into(),
                 lines: vec![
                     JournalLine::debit("1100", m("500.00")),
@@ -448,13 +465,62 @@ mod tests {
                 ],
             })
             .unwrap();
-        let tb = ledger.trial_balance().unwrap();
+        let tb = ledger.trial_balance(None).unwrap();
         assert!(tb.is_balanced());
         let ar = tb.rows.iter().find(|r| r.code == "1200").unwrap();
         assert_eq!(ar.debit_balance, m("650.00"));
         assert_eq!(ar.credit_balance, Money::ZERO);
         let sales = tb.rows.iter().find(|r| r.code == "4100").unwrap();
         assert_eq!(sales.credit_balance, m("1000.00"));
+    }
+
+    #[test]
+    fn trial_balance_can_be_limited_to_one_branch() {
+        let mut ledger = sample_ledger();
+        ledger.post(sale_entry()).unwrap();
+
+        let mut other = sale_entry();
+        other.branch = BranchId(2);
+        other.lines = vec![
+            JournalLine::debit("1200", m("230.00")),
+            JournalLine::credit("4100", m("200.00")),
+            JournalLine::credit("2100", m("30.00")),
+        ];
+        ledger.post(other).unwrap();
+
+        let branch1 = ledger.trial_balance(Some(BranchId(1))).unwrap();
+        let branch2 = ledger.trial_balance(Some(BranchId(2))).unwrap();
+        let all = ledger.trial_balance(None).unwrap();
+        assert!(branch1.is_balanced() && branch2.is_balanced() && all.is_balanced());
+        assert_eq!(branch1.total_debit, m("1150.00"));
+        assert_eq!(branch2.total_debit, m("230.00"));
+        assert_eq!(all.total_debit, m("1380.00"));
+        assert!(
+            ledger
+                .trial_balance(Some(BranchId(3)))
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn reversal_stays_in_the_original_branch() {
+        let mut ledger = sample_ledger();
+        let mut entry = sale_entry();
+        entry.branch = BranchId(2);
+        let id = ledger.post(entry).unwrap();
+        ledger.reverse(id, date(30), "x").unwrap();
+        assert_eq!(ledger.entries()[1].entry.branch, BranchId(2));
+        let tb = ledger.trial_balance(Some(BranchId(2))).unwrap();
+        assert_eq!(tb.total_debit, Money::ZERO);
+        assert!(
+            ledger
+                .trial_balance(Some(BranchId(1)))
+                .unwrap()
+                .rows
+                .is_empty()
+        );
     }
 
     #[test]

@@ -7,6 +7,11 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntryId(pub u64);
 
+/// Identifies a branch. Every journal entry belongs to exactly one branch;
+/// a business with a single branch simply uses one id everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BranchId(pub u64);
+
 /// A calendar date (Gregorian), validated on construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Date {
@@ -97,6 +102,7 @@ impl JournalLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalEntry {
     pub date: Date,
+    pub branch: BranchId,
     pub memo: String,
     pub lines: Vec<JournalLine>,
 }

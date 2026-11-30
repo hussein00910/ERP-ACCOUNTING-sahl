@@ -9,6 +9,6 @@ pub mod ledger;
 pub mod money;
 
 pub use account::{Account, AccountKind, Chart, ChartError, Side};
-pub use journal::{Date, EntryId, InvalidDate, JournalEntry, JournalError, JournalLine};
+pub use journal::{BranchId, Date, EntryId, InvalidDate, JournalEntry, JournalError, JournalLine};
 pub use ledger::{Ledger, PostedEntry, TrialBalance, TrialBalanceRow};
 pub use money::{Money, MoneyParseError};
