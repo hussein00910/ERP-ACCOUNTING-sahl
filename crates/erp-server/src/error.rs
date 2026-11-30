@@ -89,12 +89,14 @@ fn unprocessable_message(code: &str) -> &'static str {
         // Reports (reports/). `unknown_account`, `not_postable`,
         // `unknown_branch`, `invalid_date`, `invalid_code` and
         // `amount_overflow` above are shared with it.
-        "invalid_range" => "نطاق التواريخ غير صالح: يجب ألا يكون تاريخ البداية بعد تاريخ النهاية",
+        "invalid_range" => "النطاق غير صالح: يجب ألا تكون بداية النطاق بعد نهايته",
         "invalid_reversal_date" => "تاريخ القيد العكسي لا يمكن أن يسبق تاريخ القيد الأصلي",
         "date_out_of_range" => {
             "التاريخ خارج النطاق المسموح للترحيل: يجب أن يقع بين 2000-01-01 و2100-12-31"
         }
-        "too_many_rows" => "عدد أسطر كشف الحساب في هذه الفترة يتجاوز 20000 سطر: ضيّق نطاق التواريخ",
+        "too_many_rows" => {
+            "عدد أسطر التقرير في هذه الفترة يتجاوز 20000 سطر: ضيّق نطاق التواريخ أو الحسابات"
+        }
         // Vouchers (vouchers.rs).
         "zero_amount" => "المبلغ لا يمكن أن يكون صفرًا: يجب أن يكون أكبر من صفر",
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
