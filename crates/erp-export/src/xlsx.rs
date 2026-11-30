@@ -2,9 +2,10 @@
 //!
 //! Layout, top to bottom: title, one row per meta pair (label in column 0,
 //! value in column 1), a blank row, then per section its heading, a header
-//! row, the data rows and a blank row. Money stays exact: an amount that an
-//! `f64` holds without rounding (`|halalas| <= 2^53`) is written as a real
-//! number of riyals, anything larger as its exact text, right aligned.
+//! row, the data rows and a blank row. Money stays exact: Excel keeps only 15
+//! significant digits, so an amount of at most 15 digits of halalas
+//! (`|halalas| <= 999_999_999_999_999`) is written as a real number of
+//! riyals, anything larger as its exact text, right aligned.
 //! `Code` and `Text` cells are always strings, never numbers or formulas.
 
 use rust_xlsxwriter::{
@@ -17,8 +18,9 @@ use crate::error::ExportError;
 use crate::format::format_money;
 use crate::text::sanitize;
 
-/// Largest amount (in halalas) an `f64` holds exactly: 2^53.
-const MAX_EXACT_F64: u64 = 1 << 53;
+/// Largest amount (in halalas) Excel stores exactly: it keeps 15 significant
+/// digits, so 15 digits of halalas (every `f64` below 2^53 is exact too).
+const MAX_EXCEL_EXACT_HALALAS: u64 = 999_999_999_999_999;
 /// Excel's sheet name limit, in UTF-16 code units.
 const MAX_SHEET_NAME_UNITS: usize = 31;
 /// Sheet name used when the title leaves nothing usable.
@@ -34,6 +36,8 @@ const HEADER_FILL: u32 = 0x00EB_EBEB;
 const PAPER_A4: u8 = 9;
 /// Excel `readingOrder` value for right to left.
 const READING_ORDER_RTL: u8 = 2;
+/// Excel `readingOrder` value for left to right.
+const READING_ORDER_LTR: u8 = 1;
 const NUM_FORMAT_MONEY: &str = "#,##0.00";
 const NUM_FORMAT_DATE: &str = "yyyy-mm-dd";
 
@@ -159,8 +163,8 @@ fn write_cell(
             None => write_text(sheet, row, col, date, &styles.text(bold, 0))?,
         },
         Cell::Money(halalas) => {
-            if halalas.unsigned_abs() <= MAX_EXACT_F64 {
-                // The only f64 in the crate: exact for |h| <= 2^53.
+            if halalas.unsigned_abs() <= MAX_EXCEL_EXACT_HALALAS {
+                // The only f64 in the crate: at most 15 digits, so Excel keeps all of them.
                 let riyals = *halalas as f64 / 100.0;
                 sheet.write_number_with_format(row, col, riyals, &styles.money(bold))?;
             } else {
@@ -238,9 +242,13 @@ impl Styles {
         self.weighted(bold).set_num_format(NUM_FORMAT_MONEY)
     }
 
-    /// Amounts too large for a number cell, shown as their exact text.
+    /// Amounts too large for a number cell, shown as their exact text. Always
+    /// left to right (also in `Ar`) so the sign and digit groups keep their
+    /// order, and right aligned like the number cells.
     fn money_text(&self, bold: bool) -> Format {
-        self.weighted(bold).set_align(FormatAlign::Right)
+        self.weighted(bold)
+            .set_reading_direction(READING_ORDER_LTR)
+            .set_align(FormatAlign::Right)
     }
 }
 
@@ -475,26 +483,78 @@ mod tests {
     }
 
     #[test]
-    fn money_at_the_exact_float_limit_is_a_number() {
-        let bytes = render_xlsx(&money_doc(&[1 << 53, -(1 << 53)]), Lang::En).unwrap();
-        assert!(matches!(cell(&bytes, (3, 0)), Data::Float(_)));
-        assert!(matches!(cell(&bytes, (4, 0)), Data::Float(_)));
+    fn money_up_to_15_digits_is_a_number() {
+        let bytes = render_xlsx(
+            &money_doc(&[999_999_999_999_999, -999_999_999_999_999]),
+            Lang::En,
+        )
+        .unwrap();
+        for (row, expected) in [(3, 999_999_999_999_999_i64), (4, -999_999_999_999_999)] {
+            let Data::Float(f) = cell(&bytes, (row, 0)) else {
+                panic!("expected a number cell in row {row}");
+            };
+            assert_eq!((f * 100.0).round() as i64, expected);
+        }
     }
 
     #[test]
-    fn money_beyond_the_float_limit_is_an_exact_string() {
-        let amounts = [(1 << 53) + 1, i64::MIN, i64::MAX, -(1 << 53) - 1];
+    fn money_beyond_15_digits_is_an_exact_string() {
+        let amounts = [
+            1_000_000_000_000_000,
+            -1_000_000_000_000_000,
+            1 << 53,
+            -(1 << 53),
+            (1 << 53) + 1,
+            i64::MIN,
+            i64::MAX,
+            -(1 << 53) - 1,
+        ];
         let bytes = render_xlsx(&money_doc(&amounts), Lang::En).unwrap();
-        assert_eq!(cell(&bytes, (3, 0)), s("90,071,992,547,409.93"));
-        assert_eq!(cell(&bytes, (4, 0)), s("-92,233,720,368,547,758.08"));
-        assert_eq!(cell(&bytes, (5, 0)), s("92,233,720,368,547,758.07"));
-        assert_eq!(cell(&bytes, (6, 0)), s("-90,071,992,547,409.93"));
+        let expected = [
+            "10,000,000,000,000.00",
+            "-10,000,000,000,000.00",
+            "90,071,992,547,409.92",
+            "-90,071,992,547,409.92",
+            "90,071,992,547,409.93",
+            "-92,233,720,368,547,758.08",
+            "92,233,720,368,547,758.07",
+            "-90,071,992,547,409.93",
+        ];
+        for (i, text) in expected.iter().enumerate() {
+            assert_eq!(cell(&bytes, (3 + i as u32, 0)), s(text), "amount {i}");
+        }
     }
 
     #[test]
     fn money_strings_are_right_aligned() {
         let bytes = render_xlsx(&money_doc(&[i64::MAX]), Lang::En).unwrap();
         assert!(zip_entry(&bytes, "xl/styles.xml").contains(r#"horizontal="right""#));
+    }
+
+    #[test]
+    fn money_strings_read_left_to_right_even_in_arabic_but_numbers_follow_the_language() {
+        let bytes = render_xlsx(&money_doc(&[1, i64::MIN]), Lang::Ar).unwrap();
+        let styles = zip_entry(&bytes, "xl/styles.xml");
+        let formats: Vec<&str> = styles.split("<xf ").collect();
+        // The string fallback: right aligned, explicit left-to-right.
+        assert!(
+            formats.iter().any(
+                |xf| xf.contains(r#"horizontal="right""#) && xf.contains(r#"readingOrder="1""#)
+            ),
+            "{styles}"
+        );
+        // The number format keeps the Arabic reading order.
+        assert!(
+            formats
+                .iter()
+                .any(|xf| xf.contains(r#"numFmtId="164""#) && xf.contains(r#"readingOrder="2""#)),
+            "{styles}"
+        );
+        assert!(
+            !formats
+                .iter()
+                .any(|xf| xf.contains(r#"numFmtId="164""#) && xf.contains(r#"readingOrder="1""#))
+        );
     }
 
     #[test]
