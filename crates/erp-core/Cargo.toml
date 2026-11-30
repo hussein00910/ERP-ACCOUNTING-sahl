@@ -1,0 +1,11 @@
+[package]
+name = "erp-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Accounting domain core: money, chart of accounts, journal entries, trial balance"
+
+[lints]
+workspace = true
+
+[dependencies]
