@@ -74,6 +74,9 @@ fn unprocessable_message(code: &str) -> &'static str {
         }
         "invalid_line" => "كل سطر في القيد يجب أن يحمل مبلغًا موجبًا في جانب واحد فقط: مدين أو دائن",
         "unknown_branch" => "الفرع غير موجود، أو غير نشط ولا يمكن الترحيل إليه",
+        "invalid_source" => {
+            "نوع مصدر القيد غير مقبول: يجب أن يكون من الأنواع المعتمدة للترحيل، وليس فارغًا ولا قيدًا عكسيًا"
+        }
         "invalid_memo" => "البيان غير صالح: يجب ألا يتجاوز 500 حرف وألا يحتوي على أحرف تحكم",
         "too_many_lines" => "عدد أسطر القيد كبير جدًا: الحد الأقصى 500 سطر",
         "too_few_lines" => "القيد يجب أن يحتوي على سطرين على الأقل",
@@ -165,6 +168,7 @@ mod tests {
             "zero_amount",
             "same_account",
             "invalid_range",
+            "invalid_source",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

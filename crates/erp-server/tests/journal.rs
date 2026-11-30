@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use erp_server::{AppState, router};
+use erp_core::{BranchId, Date, JournalEntry, JournalLine, Money};
+use erp_server::{ApiError, AppState, journal::post_entry, router};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -811,4 +812,160 @@ async fn unauthenticated_401(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(count(&pool, "journal_entries").await, 1);
+}
+
+fn simple_entry(branch: i64) -> JournalEntry {
+    let line = |account: &str, debit: i64, credit: i64| JournalLine {
+        account: account.to_string(),
+        debit: Money::from_halalas(debit),
+        credit: Money::from_halalas(credit),
+        memo: None,
+    };
+    JournalEntry {
+        date: Date::new(2026, 11, 30).unwrap(),
+        branch: BranchId(u64::try_from(branch).unwrap()),
+        memo: String::new(),
+        lines: vec![line("1200", 10_000, 0), line("4100", 0, 10_000)],
+    }
+}
+
+/// Calls `post_entry` directly (the entry point later phases use). A failure
+/// must leave nothing behind in the transaction; success is committed.
+async fn direct_post(
+    pool: &PgPool,
+    user: i64,
+    branch: i64,
+    source_type: &str,
+    source_id: Option<i64>,
+) -> Result<i64, ApiError> {
+    let mut tx = pool.begin().await.unwrap();
+    let result = post_entry(&mut tx, user, &simple_entry(branch), source_type, source_id).await;
+    if result.is_err() {
+        let rows: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM journal_entries), (SELECT count(*) FROM journal_lines)",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(rows, (0, 0), "rows written despite the error");
+        let audited: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'journal.post'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(audited, 0, "audit row written despite the error");
+    } else {
+        tx.commit().await.unwrap();
+    }
+    result
+}
+
+async fn add_branch(pool: &PgPool, code: &str, active: bool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO branches (code, name_ar, is_active) VALUES ($1, 'فرع', $2) RETURNING id",
+    )
+    .bind(code)
+    .bind(active)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn post_entry_rejects_inactive_or_unknown_branch(pool: PgPool) {
+    let s = setup(&pool).await;
+    let closed = add_branch(&pool, "09", false).await;
+    for branch in [closed, 999_999] {
+        let result = direct_post(&pool, s.user_id, branch, "manual", None).await;
+        assert!(
+            matches!(result, Err(ApiError::Unprocessable("unknown_branch"))),
+            "branch {branch}: {result:?}"
+        );
+    }
+    assert_eq!(count(&pool, "journal_entries").await, 0);
+
+    // An active branch still posts.
+    let open = add_branch(&pool, "02", true).await;
+    direct_post(&pool, s.user_id, open, "manual", None)
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "journal_entries").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn post_entry_rejects_blank_unknown_and_reversal_source_types(pool: PgPool) {
+    let s = setup(&pool).await;
+    for source_type in [
+        "",
+        "   ",
+        "\t",
+        "journal_reversal",
+        "invoice",
+        "Manual",
+        "manual ",
+    ] {
+        let result = direct_post(&pool, s.user_id, 1, source_type, Some(1)).await;
+        assert!(
+            matches!(result, Err(ApiError::Unprocessable("invalid_source"))),
+            "{source_type:?}: {result:?}"
+        );
+    }
+    assert_eq!(count(&pool, "journal_entries").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn post_entry_accepts_the_known_source_types(pool: PgPool) {
+    let s = setup(&pool).await;
+    for (source_type, source_id) in [
+        ("manual", None),
+        ("receipt_voucher", Some(1)),
+        ("payment_voucher", Some(1)),
+    ] {
+        let id = direct_post(&pool, s.user_id, 1, source_type, source_id)
+            .await
+            .unwrap();
+        let stored: (String, Option<i64>) =
+            sqlx::query_as("SELECT source_type, source_id FROM journal_entries WHERE id = $1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, (source_type.to_string(), source_id));
+    }
+    assert_eq!(count(&pool, "journal_entries").await, 3);
+}
+
+/// The active-branch check lives in `post_entry`, not in the shared insert, so
+/// a reversal still lands in its original branch after that branch is closed.
+#[sqlx::test(migrations = "../../migrations")]
+async fn reversal_still_works_after_its_branch_is_closed(pool: PgPool) {
+    let s = setup(&pool).await;
+    let branch = add_branch(&pool, "02", true).await;
+    let original = direct_post(&pool, s.user_id, branch, "manual", None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE branches SET is_active = false WHERE id = $1")
+        .bind(branch)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, body) = send(
+        &s.app,
+        json_request(
+            "POST",
+            &format!("/journal/{original}/reverse"),
+            Some(&s.token),
+            &json!({ "date": "2026-12-01" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let reversal_branch: i64 =
+        sqlx::query_scalar("SELECT branch_id FROM journal_entries WHERE id = $1")
+            .bind(body["id"].as_i64().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reversal_branch, branch);
 }

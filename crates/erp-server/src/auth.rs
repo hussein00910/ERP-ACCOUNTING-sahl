@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::{
+    accounts::text_ok,
     audit::{audit, audit_committed},
     error::ApiError,
     json::ApiJson,
@@ -23,8 +24,10 @@ use crate::{
 
 /// Raw session token length in bytes (sent to clients hex-encoded).
 const TOKEN_BYTES: usize = 32;
-/// Longest username copied into the audit log for a failed login.
-const AUDIT_USERNAME_MAX_CHARS: usize = 128;
+/// Longest username that is looked up or copied into the audit log. A longer
+/// one, or one with a control character (NUL cannot be stored by Postgres in
+/// text or jsonb), cannot name a user and is treated like an unknown one.
+const USERNAME_MAX_CHARS: usize = 128;
 
 /// Verified against when the username does not exist, so a failed login costs
 /// the same Argon2 work whether the username or the password was wrong.
@@ -171,17 +174,24 @@ pub struct LoginResponse {
     pub token: String,
 }
 
-/// `POST /auth/login`. Wrong username, wrong password and inactive user all
-/// give the same 401, and each failure is audited.
+/// `POST /auth/login`. Wrong username, wrong password, inactive user and a
+/// username that cannot exist (control characters, over 128 characters) all
+/// give the same 401 after the same Argon2 work, and each failure is audited.
+/// An invalid username skips the database lookup and is audited as
+/// `{"username_invalid": true}` instead of being copied into the log.
 pub async fn login(
     State(state): State<AppState>,
     ApiJson(req): ApiJson<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
-    let row: Option<(i64, String, bool)> =
+    let username_ok = text_ok(&req.username, USERNAME_MAX_CHARS);
+    let row: Option<(i64, String, bool)> = if username_ok {
         sqlx::query_as("SELECT id, password_hash, active FROM users WHERE username = $1")
             .bind(&req.username)
             .fetch_optional(&state.pool)
-            .await?;
+            .await?
+    } else {
+        None
+    };
 
     let (user, stored_hash) = match row {
         Some((id, hash, active)) => (Some((id, active)), Some(hash)),
@@ -192,18 +202,18 @@ pub async fn login(
     let id = match user {
         Some((id, true)) if password_ok => id,
         _ => {
-            let username: String = req
-                .username
-                .chars()
-                .take(AUDIT_USERNAME_MAX_CHARS)
-                .collect();
+            let details = if username_ok {
+                json!({ "username": req.username })
+            } else {
+                json!({ "username_invalid": true })
+            };
             audit_committed(
                 &state.pool,
                 None,
                 "auth.login_failed",
                 "user",
                 user.map(|(id, _)| id),
-                json!({ "username": username }),
+                details,
             )
             .await?;
             return Err(ApiError::Unauthorized);

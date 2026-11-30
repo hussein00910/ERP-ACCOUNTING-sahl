@@ -47,8 +47,21 @@ const MAX_LINES: usize = 500;
 const DEFAULT_BRANCH_CODE: &str = "01";
 /// `source_type` of entries created by `POST /journal`.
 const MANUAL_SOURCE_TYPE: &str = "manual";
+/// `source_type` of receipt vouchers; their `source_id` is the voucher number.
+pub(crate) const RECEIPT_VOUCHER_SOURCE_TYPE: &str = "receipt_voucher";
+/// `source_type` of payment vouchers; their `source_id` is the voucher number.
+pub(crate) const PAYMENT_VOUCHER_SOURCE_TYPE: &str = "payment_voucher";
 /// `source_type` of reversal entries; their `source_id` is the original entry.
+/// Only the reversal handler may write it, through [`insert_entry`].
 const REVERSAL_SOURCE_TYPE: &str = "journal_reversal";
+/// The `source_type` values [`post_entry`] accepts: the kinds of document that
+/// post through it today. A new kind of document adds its own value here.
+/// `journal_reversal` is deliberately absent.
+const POSTABLE_SOURCE_TYPES: [&str; 3] = [
+    MANUAL_SOURCE_TYPE,
+    RECEIPT_VOUCHER_SOURCE_TYPE,
+    PAYMENT_VOUCHER_SOURCE_TYPE,
+];
 
 /// Maps a rule violation from the core to an HTTP error with a specific code.
 pub(crate) fn journal_error(err: JournalError) -> ApiError {
@@ -258,13 +271,17 @@ async fn insert_entry(
     Ok(id)
 }
 
-/// The single posting path. Validates `entry` against the chart inside `tx`,
-/// resolves account codes to ids, inserts the entry (`created_by = user`) and
-/// its lines (`line_no` 1..n in order) and writes the `journal.post` audit
-/// row. Returns the new entry id.
+/// The single posting path. Checks that `source_type` is one of
+/// [`POSTABLE_SOURCE_TYPES`] (otherwise 422 `invalid_source`; blank,
+/// unknown and `journal_reversal` are all rejected) and that the entry's
+/// branch exists and is active (otherwise 422 `unknown_branch`). Then it
+/// validates `entry` against the chart inside `tx`, resolves account codes to
+/// ids, inserts the entry (`created_by = user`) and its lines (`line_no` 1..n
+/// in order) and writes the `journal.post` audit row. Returns the new entry id.
 ///
-/// Does not check permissions and does not commit: the caller authorizes,
-/// resolves the branch (and whether it may still be used) and commits.
+/// Does not check permissions and does not commit: the caller authorizes and
+/// commits. A document whose `source_id` must be unique per `source_type`
+/// (the vouchers) is the caller's job to number; a duplicate is a 500.
 pub async fn post_entry(
     tx: &mut Transaction<'_, Postgres>,
     user: i64,
@@ -272,6 +289,21 @@ pub async fn post_entry(
     source_type: &str,
     source_id: Option<i64>,
 ) -> Result<i64, ApiError> {
+    if !POSTABLE_SOURCE_TYPES.contains(&source_type) {
+        return Err(ApiError::Unprocessable("invalid_source"));
+    }
+    // Only here, not in `insert_entry`: a reversal must still land in the
+    // original entry's branch after that branch has been closed.
+    let branch =
+        i64::try_from(entry.branch.0).map_err(|_| ApiError::Unprocessable("unknown_branch"))?;
+    let branch_active: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND is_active)")
+            .bind(branch)
+            .fetch_one(&mut **tx)
+            .await?;
+    if !branch_active {
+        return Err(ApiError::Unprocessable("unknown_branch"));
+    }
     insert_entry(tx, user, entry, source_type, source_id, None).await
 }
 

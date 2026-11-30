@@ -20,7 +20,8 @@ use crate::{
     auth::AuthUser,
     error::ApiError,
     journal::{
-        clean_memo, journal_error, parse_amount, parse_code, parse_date, post_entry, resolve_branch,
+        PAYMENT_VOUCHER_SOURCE_TYPE, RECEIPT_VOUCHER_SOURCE_TYPE, clean_memo, journal_error,
+        parse_amount, parse_code, parse_date, post_entry, resolve_branch,
     },
     json::ApiJson,
     state::AppState,
@@ -44,8 +45,8 @@ impl Kind {
     /// `journal_entries.source_type` of the posted entry.
     fn source_type(self) -> &'static str {
         match self {
-            Self::Receipt => "receipt_voucher",
-            Self::Payment => "payment_voucher",
+            Self::Receipt => RECEIPT_VOUCHER_SOURCE_TYPE,
+            Self::Payment => PAYMENT_VOUCHER_SOURCE_TYPE,
         }
     }
 }

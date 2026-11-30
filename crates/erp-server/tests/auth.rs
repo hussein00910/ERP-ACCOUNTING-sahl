@@ -86,6 +86,72 @@ async fn login_wrong_password_401_and_audited(pool: PgPool) {
     assert_eq!(sessions, 0);
 }
 
+/// Usernames Postgres cannot store (NUL), other control characters and
+/// over-long ones never reach the `users` lookup: same 401 as an unknown user,
+/// and an audit row that carries a marker instead of the raw value.
+#[sqlx::test(migrations = "../../migrations")]
+async fn login_with_invalid_username_is_401_not_500(pool: PgPool) {
+    create_user(&pool, "sara", "s3cret-pass", "admin", true).await;
+    let app = router(AppState { pool: pool.clone() });
+
+    let (status, unknown_user) = send(&app, login_request("ghost", "nope")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(count_audit(&pool, "auth.login_failed").await, 1);
+
+    let too_long = "x".repeat(129);
+    let invalid = [
+        "a\u{0}",
+        "\u{0}",
+        "sa\u{0}ra",
+        "a\nb",
+        "a\u{7f}",
+        too_long.as_str(),
+    ];
+    for (n, username) in invalid.into_iter().enumerate() {
+        let (status, body) = send(&app, login_request(username, "nope")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{username:?}: {body}");
+        assert_eq!(body, unknown_user, "{username:?}");
+        assert_eq!(
+            count_audit(&pool, "auth.login_failed").await,
+            2 + n as i64,
+            "{username:?} is audited"
+        );
+    }
+
+    // The invalid-username rows hold only the marker: no NUL, no raw value.
+    let details: Vec<Value> = sqlx::query_scalar(
+        "SELECT details FROM audit_log
+         WHERE action = 'auth.login_failed' AND details ? 'username_invalid'
+         ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(details.len(), 6);
+    for d in details {
+        assert_eq!(d, json!({ "username_invalid": true }));
+    }
+
+    // A valid username at the 128-character limit still takes the normal path.
+    let limit = "y".repeat(128);
+    let (status, _) = send(&app, login_request(&limit, "nope")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let normal: Value = sqlx::query_scalar(
+        "SELECT details FROM audit_log
+         WHERE action = 'auth.login_failed' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(normal, json!({ "username": limit }));
+
+    // A real user is unaffected, and a NUL in the password is only hashed.
+    let (status, _) = send(&app, login_request("sara", "s3cret-pass")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&app, login_request("sara", "s3\u{0}cret")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn inactive_user_cannot_log_in(pool: PgPool) {
     create_user(&pool, "old", "s3cret-pass", "accountant", false).await;
