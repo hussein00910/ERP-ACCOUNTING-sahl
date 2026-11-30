@@ -30,9 +30,9 @@ use crate::{
 };
 
 /// Permission needed by every report.
-pub(super) const READ_PERMISSION: &str = "reports.read";
+const READ_PERMISSION: &str = "reports.read";
 
-pub(super) const OVERFLOW: ApiError = ApiError::Unprocessable("amount_overflow");
+const OVERFLOW: ApiError = ApiError::Unprocessable("amount_overflow");
 
 /// Most lines one account statement returns. A window with more is a 422
 /// `too_many_rows` (narrow the dates); the query reads at most one more than
@@ -42,7 +42,7 @@ pub(crate) const MAX_STATEMENT_ROWS: usize = 20_000;
 
 /// Starts a transaction that sees one consistent snapshot, so the opening
 /// balance and the lines of a statement always agree.
-pub(super) async fn read_tx(pool: &PgPool) -> Result<Transaction<'static, Postgres>, ApiError> {
+async fn read_tx(pool: &PgPool) -> Result<Transaction<'static, Postgres>, ApiError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -52,7 +52,7 @@ pub(super) async fn read_tx(pool: &PgPool) -> Result<Transaction<'static, Postgr
 
 /// Parses a halala amount PostgreSQL produced as text (an integral
 /// `NUMERIC`). Anything outside `i64` is an overflow.
-pub(super) fn parse_halalas(text: &str) -> Result<Money, ApiError> {
+fn parse_halalas(text: &str) -> Result<Money, ApiError> {
     text.parse::<i64>()
         .map(Money::from_halalas)
         .map_err(|_| OVERFLOW)
@@ -60,7 +60,7 @@ pub(super) fn parse_halalas(text: &str) -> Result<Money, ApiError> {
 
 /// Parses the optional `branch_id` filter. A value that is not an integer
 /// cannot name a branch.
-pub(super) fn parse_branch_id(raw: Option<&str>) -> Result<Option<i64>, ApiError> {
+fn parse_branch_id(raw: Option<&str>) -> Result<Option<i64>, ApiError> {
     raw.map(|s| {
         s.parse::<i64>()
             .map_err(|_| ApiError::Unprocessable("unknown_branch"))
@@ -70,7 +70,7 @@ pub(super) fn parse_branch_id(raw: Option<&str>) -> Result<Option<i64>, ApiError
 
 /// Checks that a branch exists. Unlike posting, reading ignores `is_active`:
 /// reports on a closed branch must keep working.
-pub(super) async fn ensure_branch_exists(
+async fn ensure_branch_exists(
     tx: &mut Transaction<'_, Postgres>,
     branch: Option<i64>,
 ) -> Result<(), ApiError> {
@@ -89,7 +89,7 @@ pub(super) async fn ensure_branch_exists(
 }
 
 /// A malformed query string (not a bad value: those have specific codes).
-pub(super) fn query_rejected(rejection: &QueryRejection) -> ApiError {
+fn query_rejected(rejection: &QueryRejection) -> ApiError {
     tracing::debug!(error = %rejection, "rejected query string");
     ApiError::Unprocessable("invalid_body")
 }
@@ -163,13 +163,13 @@ pub async fn trial_balance(
 }
 
 /// The lines of one account as statement rows, with their totals.
-pub(super) struct StatementBody {
+struct StatementBody {
     /// JSON rows `{entry_id, date, memo, debit, credit, running_balance}`.
-    pub(super) rows: Vec<Value>,
-    pub(super) total_debit: Money,
-    pub(super) total_credit: Money,
+    rows: Vec<Value>,
+    total_debit: Money,
+    total_credit: Money,
     /// `opening` plus the effect of every line.
-    pub(super) closing: Money,
+    closing: Money,
 }
 
 /// Turns the `(entry id, date, memo, debit, credit)` lines of one account into
@@ -177,7 +177,7 @@ pub(super) struct StatementBody {
 /// account's `normal_side`) and each line moves it towards that side (debit
 /// minus credit for a debit-normal account, credit minus debit otherwise). A
 /// sum that does not fit `i64` halalas is a 422 `amount_overflow`.
-pub(super) fn statement_rows(
+fn statement_rows(
     normal_side: Side,
     opening: Money,
     lines: Vec<(i64, String, String, i64, i64)>,
@@ -233,7 +233,7 @@ pub struct StatementQuery {
 }
 
 /// A required date parameter: absent or malformed is `invalid_date`.
-pub(super) fn required_date(raw: Option<&str>) -> Result<Date, ApiError> {
+fn required_date(raw: Option<&str>) -> Result<Date, ApiError> {
     parse_date(raw.ok_or(ApiError::Unprocessable("invalid_date"))?)
 }
 

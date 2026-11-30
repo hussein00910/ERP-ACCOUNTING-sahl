@@ -26,10 +26,13 @@ pub struct RolledAccount {
 /// children in code order. A parent's `amount` is its own amount plus the
 /// amounts of all its descendants, so a negative child reduces its parent.
 ///
-/// Returns `None` if any addition overflows `i64` halalas (even when a
-/// different order of addition would have fit). An empty chart gives
-/// `Some(vec![])`. Uses an explicit stack, so a deep chart cannot overflow the
-/// call stack.
+/// Codes in `own` that are not in the chart are ignored.
+///
+/// Totals are accumulated exactly (in `i128`, which cannot overflow for any
+/// chart that fits in memory), so the result is `None` only when some
+/// account's final total does not fit `i64` halalas; intermediate sums never
+/// matter. An empty chart gives `Some(vec![])`. Uses an explicit stack, so a
+/// deep chart cannot overflow the call stack.
 pub fn rollup(chart: &Chart, own: &BTreeMap<String, Money>) -> Option<Vec<RolledAccount>> {
     // `Chart::iter` is code-ordered, so every list below is too.
     let mut roots = Vec::new();
@@ -65,30 +68,33 @@ pub fn rollup(chart: &Chart, own: &BTreeMap<String, Money>) -> Option<Vec<Rolled
 
     // Walking the pre-order backwards finishes every descendant before its
     // ancestor, so each total is complete when it is added into its parent.
-    let mut totals: Vec<Money> = order
+    let mut totals: Vec<i128> = order
         .iter()
-        .map(|v| own.get(&v.account.code).copied().unwrap_or(Money::ZERO))
+        .map(|v| {
+            own.get(&v.account.code)
+                .map_or(0, |m| i128::from(m.halalas()))
+        })
         .collect();
     for index in (0..order.len()).rev() {
         if let Some(parent) = order[index].parent {
-            totals[parent] = totals[parent].checked_add(totals[index])?;
+            totals[parent] += totals[index];
         }
     }
 
-    Some(
-        order
-            .iter()
-            .zip(totals)
-            .map(|(v, amount)| RolledAccount {
+    order
+        .iter()
+        .zip(totals)
+        .map(|(v, total)| {
+            Some(RolledAccount {
                 code: v.account.code.clone(),
                 name_ar: v.account.name_ar.clone(),
                 kind: v.account.kind,
                 depth: v.depth,
                 postable: v.account.postable,
-                amount,
+                amount: Money::from_halalas(i64::try_from(total).ok()?),
             })
-            .collect(),
-    )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -248,5 +254,57 @@ mod tests {
         let chart = chart(&[("9000", None, false), ("1100", Some("9000"), true)]);
         let rolled = rollup(&chart, &own(&[("1100", "1.00")])).unwrap();
         assert_eq!(summary(&rolled), [("9000", 0, 100), ("1100", 1, 100)]);
+    }
+
+    #[test]
+    fn rollup_partial_sum_overflow_but_total_fits() {
+        let chart = chart(&[
+            ("1000", None, false),
+            ("1100", Some("1000"), true),
+            ("1200", Some("1000"), true),
+            ("1300", Some("1000"), true),
+        ]);
+        let own: BTreeMap<String, Money> = [
+            // Added into the parent in reverse code order: MAX, then 1 (a
+            // partial sum that overflows), then -1.
+            ("1300".to_string(), Money::from_halalas(i64::MAX)),
+            ("1200".to_string(), Money::from_halalas(1)),
+            ("1100".to_string(), Money::from_halalas(-1)),
+        ]
+        .into_iter()
+        .collect();
+        let rolled = rollup(&chart, &own).unwrap();
+        assert_eq!(rolled[0].code, "1000");
+        assert_eq!(rolled[0].amount.halalas(), i64::MAX);
+    }
+
+    #[test]
+    fn rollup_ignores_unknown_codes() {
+        let chart = chart(&[("1000", None, false), ("1100", Some("1000"), true)]);
+        let rolled = rollup(&chart, &own(&[("1100", "1.00"), ("9999", "50.00")])).unwrap();
+        assert_eq!(summary(&rolled), [("1000", 0, 100), ("1100", 1, 100)]);
+    }
+
+    #[test]
+    fn rollup_deep_chain_does_not_overflow_stack() {
+        const DEPTH: usize = 5000;
+        let mut chart = Chart::new();
+        let mut parent: Option<String> = None;
+        for level in 0..DEPTH {
+            let code = format!("{level:05}");
+            let postable = level == DEPTH - 1;
+            chart
+                .add(acct(&code, AccountKind::Asset, parent.as_deref(), postable))
+                .unwrap();
+            parent = Some(code);
+        }
+        let leaf = format!("{:05}", DEPTH - 1);
+        let own: BTreeMap<String, Money> = [(leaf.clone(), Money::from_halalas(7))].into();
+        let rolled = rollup(&chart, &own).unwrap();
+        assert_eq!(rolled.len(), DEPTH);
+        assert_eq!(rolled[0].depth, 0);
+        assert_eq!(rolled[0].amount.halalas(), 7);
+        assert_eq!(rolled[DEPTH - 1].code, leaf);
+        assert_eq!(rolled[DEPTH - 1].depth, DEPTH - 1);
     }
 }
