@@ -3,11 +3,15 @@ name = "erp-export"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Report export: neutral document model, validation and money formatting"
+description = "Report export: neutral document model, validation, money formatting and PDF rendering"
 
 [lints]
 workspace = true
 
 [dependencies]
+krilla = { version = "0.8.2", default-features = false }
 rustybuzz = "0.20.1"
 unicode-bidi = "0.3.18"
+
+[dev-dependencies]
+lopdf = "0.47.0"

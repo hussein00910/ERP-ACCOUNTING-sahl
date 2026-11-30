@@ -16,3 +16,20 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# Text shaping and PDF font subsetting are hot loops; unoptimised they make
+# the report-export tests crawl.
+[profile.dev.package.rustybuzz]
+opt-level = 3
+
+[profile.dev.package.ttf-parser]
+opt-level = 3
+
+[profile.dev.package.unicode-bidi]
+opt-level = 3
+
+[profile.dev.package.krilla]
+opt-level = 3
+
+[profile.dev.package.subsetter]
+opt-level = 3
