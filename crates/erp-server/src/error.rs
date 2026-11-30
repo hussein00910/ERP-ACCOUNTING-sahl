@@ -86,7 +86,7 @@ fn unprocessable_message(code: &str) -> &'static str {
         }
         "unbalanced" => "القيد غير متوازن: يجب أن يتساوى مجموع المدين مع مجموع الدائن",
         "amount_overflow" => "مجموع المبالغ يتجاوز الحد المسموح به",
-        // Reports (reports.rs). `unknown_account`, `not_postable`,
+        // Reports (reports/). `unknown_account`, `not_postable`,
         // `unknown_branch`, `invalid_date`, `invalid_code` and
         // `amount_overflow` above are shared with it.
         "invalid_range" => "نطاق التواريخ غير صالح: يجب ألا يكون تاريخ البداية بعد تاريخ النهاية",

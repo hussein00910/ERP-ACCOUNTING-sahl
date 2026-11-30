@@ -1,6 +1,6 @@
 //! Read-only reports: trial balance and account statement.
 //!
-//! Both require `reports.read`, checked with [`AuthUser::authorize`] before
+//! Every report requires `reports.read`, checked with [`AuthUser::authorize`] before
 //! any query parameter is looked at (so a missing permission is a 403 even
 //! for a malformed query, and the denial is audited). Reads write nothing.
 //!
@@ -30,9 +30,9 @@ use crate::{
 };
 
 /// Permission needed by every report.
-const READ_PERMISSION: &str = "reports.read";
+pub(super) const READ_PERMISSION: &str = "reports.read";
 
-const OVERFLOW: ApiError = ApiError::Unprocessable("amount_overflow");
+pub(super) const OVERFLOW: ApiError = ApiError::Unprocessable("amount_overflow");
 
 /// Most lines one account statement returns. A window with more is a 422
 /// `too_many_rows` (narrow the dates); the query reads at most one more than
@@ -42,7 +42,7 @@ pub(crate) const MAX_STATEMENT_ROWS: usize = 20_000;
 
 /// Starts a transaction that sees one consistent snapshot, so the opening
 /// balance and the lines of a statement always agree.
-async fn read_tx(pool: &PgPool) -> Result<Transaction<'static, Postgres>, ApiError> {
+pub(super) async fn read_tx(pool: &PgPool) -> Result<Transaction<'static, Postgres>, ApiError> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -52,7 +52,7 @@ async fn read_tx(pool: &PgPool) -> Result<Transaction<'static, Postgres>, ApiErr
 
 /// Parses a halala amount PostgreSQL produced as text (an integral
 /// `NUMERIC`). Anything outside `i64` is an overflow.
-fn parse_halalas(text: &str) -> Result<Money, ApiError> {
+pub(super) fn parse_halalas(text: &str) -> Result<Money, ApiError> {
     text.parse::<i64>()
         .map(Money::from_halalas)
         .map_err(|_| OVERFLOW)
@@ -60,7 +60,7 @@ fn parse_halalas(text: &str) -> Result<Money, ApiError> {
 
 /// Parses the optional `branch_id` filter. A value that is not an integer
 /// cannot name a branch.
-fn parse_branch_id(raw: Option<&str>) -> Result<Option<i64>, ApiError> {
+pub(super) fn parse_branch_id(raw: Option<&str>) -> Result<Option<i64>, ApiError> {
     raw.map(|s| {
         s.parse::<i64>()
             .map_err(|_| ApiError::Unprocessable("unknown_branch"))
@@ -70,7 +70,7 @@ fn parse_branch_id(raw: Option<&str>) -> Result<Option<i64>, ApiError> {
 
 /// Checks that a branch exists. Unlike posting, reading ignores `is_active`:
 /// reports on a closed branch must keep working.
-async fn ensure_branch_exists(
+pub(super) async fn ensure_branch_exists(
     tx: &mut Transaction<'_, Postgres>,
     branch: Option<i64>,
 ) -> Result<(), ApiError> {
@@ -89,7 +89,7 @@ async fn ensure_branch_exists(
 }
 
 /// A malformed query string (not a bad value: those have specific codes).
-fn query_rejected(rejection: &QueryRejection) -> ApiError {
+pub(super) fn query_rejected(rejection: &QueryRejection) -> ApiError {
     tracing::debug!(error = %rejection, "rejected query string");
     ApiError::Unprocessable("invalid_body")
 }
@@ -162,6 +162,65 @@ pub async fn trial_balance(
     })))
 }
 
+/// The lines of one account as statement rows, with their totals.
+pub(super) struct StatementBody {
+    /// JSON rows `{entry_id, date, memo, debit, credit, running_balance}`.
+    pub(super) rows: Vec<Value>,
+    pub(super) total_debit: Money,
+    pub(super) total_credit: Money,
+    /// `opening` plus the effect of every line.
+    pub(super) closing: Money,
+}
+
+/// Turns the `(entry id, date, memo, debit, credit)` lines of one account into
+/// statement rows. The running balance starts at `opening` (already on the
+/// account's `normal_side`) and each line moves it towards that side (debit
+/// minus credit for a debit-normal account, credit minus debit otherwise). A
+/// sum that does not fit `i64` halalas is a 422 `amount_overflow`.
+pub(super) fn statement_rows(
+    normal_side: Side,
+    opening: Money,
+    lines: Vec<(i64, String, String, i64, i64)>,
+) -> Result<StatementBody, ApiError> {
+    // The signed effect of a line on the balance: positive when it moves the
+    // account towards its normal side. Both amounts are non-negative, so the
+    // difference always fits.
+    let effect = |debit: Money, credit: Money| -> Result<Money, ApiError> {
+        match normal_side {
+            Side::Debit => debit.checked_sub(credit),
+            Side::Credit => credit.checked_sub(debit),
+        }
+        .ok_or(OVERFLOW)
+    };
+
+    let mut balance = opening;
+    let mut total_debit = Money::ZERO;
+    let mut total_credit = Money::ZERO;
+    let mut rows = Vec::with_capacity(lines.len());
+    for (entry_id, date, memo, debit, credit) in lines {
+        let (debit, credit) = (Money::from_halalas(debit), Money::from_halalas(credit));
+        balance = balance
+            .checked_add(effect(debit, credit)?)
+            .ok_or(OVERFLOW)?;
+        total_debit = total_debit.checked_add(debit).ok_or(OVERFLOW)?;
+        total_credit = total_credit.checked_add(credit).ok_or(OVERFLOW)?;
+        rows.push(json!({
+            "entry_id": entry_id,
+            "date": date,
+            "memo": memo,
+            "debit": debit.to_string(),
+            "credit": credit.to_string(),
+            "running_balance": balance.to_string(),
+        }));
+    }
+    Ok(StatementBody {
+        rows,
+        total_debit,
+        total_credit,
+        closing: balance,
+    })
+}
+
 #[derive(Deserialize)]
 pub struct StatementQuery {
     /// Account code.
@@ -174,7 +233,7 @@ pub struct StatementQuery {
 }
 
 /// A required date parameter: absent or malformed is `invalid_date`.
-fn required_date(raw: Option<&str>) -> Result<Date, ApiError> {
+pub(super) fn required_date(raw: Option<&str>) -> Result<Date, ApiError> {
     parse_date(raw.ok_or(ApiError::Unprocessable("invalid_date"))?)
 }
 
@@ -232,17 +291,6 @@ pub async fn account_statement(
     })?;
     ensure_branch_exists(&mut tx, branch).await?;
 
-    // The signed effect of a line on the balance: positive when it moves the
-    // account towards its normal side. Both amounts are non-negative, so the
-    // difference always fits.
-    let effect = |debit: Money, credit: Money| -> Result<Money, ApiError> {
-        match normal_side {
-            Side::Debit => debit.checked_sub(credit),
-            Side::Credit => credit.checked_sub(debit),
-        }
-        .ok_or(OVERFLOW)
-    };
-
     // The opening balance is the net (debit minus credit) of all earlier lines,
     // summed by the database, so gross sums that exceed `i64` but net to a
     // value that fits are no problem.
@@ -287,26 +335,7 @@ pub async fn account_statement(
         return Err(ApiError::Unprocessable("too_many_rows"));
     }
 
-    let mut balance = opening;
-    let mut total_debit = Money::ZERO;
-    let mut total_credit = Money::ZERO;
-    let mut rows = Vec::with_capacity(lines.len());
-    for (entry_id, date, memo, debit, credit) in lines {
-        let (debit, credit) = (Money::from_halalas(debit), Money::from_halalas(credit));
-        balance = balance
-            .checked_add(effect(debit, credit)?)
-            .ok_or(OVERFLOW)?;
-        total_debit = total_debit.checked_add(debit).ok_or(OVERFLOW)?;
-        total_credit = total_credit.checked_add(credit).ok_or(OVERFLOW)?;
-        rows.push(json!({
-            "entry_id": entry_id,
-            "date": date,
-            "memo": memo,
-            "debit": debit.to_string(),
-            "credit": credit.to_string(),
-            "running_balance": balance.to_string(),
-        }));
-    }
+    let body = statement_rows(normal_side, opening, lines)?;
 
     Ok(Json(json!({
         "account": {
@@ -323,9 +352,9 @@ pub async fn account_statement(
         "to": to.to_string(),
         "branch_id": branch,
         "opening_balance": opening.to_string(),
-        "rows": rows,
-        "total_debit": total_debit.to_string(),
-        "total_credit": total_credit.to_string(),
-        "closing_balance": balance.to_string(),
+        "rows": body.rows,
+        "total_debit": body.total_debit.to_string(),
+        "total_credit": body.total_credit.to_string(),
+        "closing_balance": body.closing.to_string(),
     })))
 }
