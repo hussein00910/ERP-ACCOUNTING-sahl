@@ -422,6 +422,7 @@ pub async fn post(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReverseJournal {
     /// `YYYY-MM-DD`: the date of the reversal entry.
     date: String,

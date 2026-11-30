@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::Semaphore;
 
 use crate::{
     accounts::text_ok,
@@ -147,27 +147,33 @@ async fn deny(pool: &PgPool, reason: &str) -> Result<AuthUser, ApiError> {
     Err(ApiError::Unauthorized)
 }
 
-/// Waits for one of the [`ARGON2_CONCURRENCY`] slots; the slot is held until the
-/// returned permit is dropped, i.e. across the whole blocking hash/verify.
-async fn argon2_permit() -> Result<SemaphorePermit<'static>, ApiError> {
-    // The semaphore is never closed, so this cannot fail.
-    ARGON2_PERMITS
-        .acquire()
-        .await
-        .map_err(|_| ApiError::Internal)
+/// Runs `work` on the blocking pool while holding one slot of `limit`. The
+/// permit moves into the blocking closure, so the slot is freed only when the
+/// work itself ends: a caller that is dropped (client disconnect) cannot
+/// release it early and let Argon2 jobs pile up.
+async fn run_limited<T: Send + 'static>(
+    limit: &'static Semaphore,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    // The semaphore is never closed, so acquiring cannot fail.
+    let permit = limit.acquire().await.map_err(|_| ApiError::Internal)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| ApiError::Internal)
 }
 
 /// Hashes a password with Argon2id (crate defaults) into a PHC string.
 /// Runs on the blocking pool: Argon2 is deliberately CPU- and memory-heavy.
 pub async fn hash_password(password: String) -> Result<String, ApiError> {
-    let _permit = argon2_permit().await?;
-    tokio::task::spawn_blocking(move || {
+    run_limited(&ARGON2_PERMITS, move || {
         Argon2::default()
             .hash_password(password.as_bytes())
             .map(|hash| hash.to_string())
     })
-    .await
-    .map_err(|_| ApiError::Internal)?
+    .await?
     .map_err(|err| {
         tracing::error!(error = %err, "password hashing failed");
         ApiError::Internal
@@ -177,8 +183,7 @@ pub async fn hash_password(password: String) -> Result<String, ApiError> {
 /// Verifies a password against a stored PHC string, or against a dummy hash
 /// when `stored` is `None` (the result is then always `false`).
 async fn verify_password(password: String, stored: Option<String>) -> Result<bool, ApiError> {
-    let _permit = argon2_permit().await?;
-    tokio::task::spawn_blocking(move || {
+    run_limited(&ARGON2_PERMITS, move || {
         let matches = Argon2::default()
             .verify_password(
                 password.as_bytes(),
@@ -188,7 +193,6 @@ async fn verify_password(password: String, stored: Option<String>) -> Result<boo
         matches && stored.is_some()
     })
     .await
-    .map_err(|_| ApiError::Internal)
 }
 
 /// Login request body. Deliberately not `Debug`, so the password cannot be logged.
@@ -323,8 +327,9 @@ fn admin_password_ok(password: &str) -> bool {
 }
 
 /// Creates the first `admin` user when the users table is empty. With no
-/// password configured (unset or blank) it logs a warning and continues; a
-/// password shorter than [`ADMIN_PASSWORD_MIN_CHARS`] characters is
+/// password configured (unset, or the empty string) it logs a warning and
+/// continues; any other password with fewer than [`ADMIN_PASSWORD_MIN_CHARS`]
+/// characters after trimming (whitespace-only included) is
 /// [`BootstrapError::WeakPassword`], so the server does not start. When users
 /// already exist the password is ignored. Safe to run concurrently or
 /// repeatedly: `ON CONFLICT (username) DO NOTHING` makes the loser a no-op.
@@ -339,7 +344,7 @@ pub async fn bootstrap_admin(
     if has_users {
         return Ok(());
     }
-    let Some(password) = password.filter(|p| !p.trim().is_empty()) else {
+    let Some(password) = password.filter(|p| !p.is_empty()) else {
         tracing::warn!("no users exist and ADMIN_PASSWORD is not set: nobody can log in");
         return Ok(());
     };
@@ -390,9 +395,83 @@ mod tests {
         assert!(!admin_password_ok(""));
     }
 
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    async fn wait_until(mut done: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("condition not reached within 5 s");
+    }
+
     #[test]
-    fn argon2_concurrency_is_bounded() {
+    fn production_limit_is_four_and_idle() {
+        assert_eq!(ARGON2_CONCURRENCY, 4);
         assert_eq!(ARGON2_PERMITS.available_permits(), ARGON2_CONCURRENCY);
+    }
+
+    /// Never more than the limit run at once, however many callers queue.
+    #[tokio::test]
+    async fn run_limited_never_exceeds_the_limit() {
+        static LIMIT: Semaphore = Semaphore::const_new(2);
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            tasks.spawn(run_limited(&LIMIT, || {
+                let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+                PEAK.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(40));
+                RUNNING.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        while let Some(done) = tasks.join_next().await {
+            done.unwrap().unwrap();
+        }
+        assert_eq!(PEAK.load(Ordering::SeqCst), 2);
+        assert_eq!(LIMIT.available_permits(), 2);
+    }
+
+    /// A caller that is dropped (client disconnect) must not free the slot of
+    /// work that is still running on the blocking pool.
+    #[tokio::test]
+    async fn slot_stays_taken_until_the_blocking_work_ends() {
+        static LIMIT: Semaphore = Semaphore::const_new(1);
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+        /// Lets the blocking closure finish even when an assertion fails.
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) {
+                RELEASE.store(true, Ordering::SeqCst);
+            }
+        }
+        let release = Release;
+
+        let caller = tokio::spawn(run_limited(&LIMIT, || {
+            STARTED.store(true, Ordering::SeqCst);
+            while !RELEASE.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }));
+        wait_until(|| STARTED.load(Ordering::SeqCst)).await;
+
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        // The closure is still running, so its slot must still be taken.
+        assert_eq!(
+            LIMIT.available_permits(),
+            0,
+            "slot freed by a dropped caller"
+        );
+
+        drop(release);
+        wait_until(|| LIMIT.available_permits() == 1).await;
     }
 
     #[test]

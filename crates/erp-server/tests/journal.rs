@@ -1047,3 +1047,25 @@ async fn created_by_is_not_nullable(pool: PgPool) {
         "{err}"
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn unknown_fields_are_rejected_on_reverse(pool: PgPool) {
+    let s = setup(&pool).await;
+    let original = post_sale(&s).await;
+    let audited = count_audit(&pool, "journal.reverse").await;
+
+    let (status, body) = reverse(
+        &s,
+        original,
+        &json!({ "date": "2026-12-01", "memoo": "typo" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "invalid_body");
+    assert_eq!(count(&pool, "journal_entries").await, 1);
+    assert_eq!(count_audit(&pool, "journal.reverse").await, audited);
+
+    // The correct body still works.
+    let (status, body) = reverse(&s, original, &json!({ "date": "2026-12-01" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

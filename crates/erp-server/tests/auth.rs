@@ -351,13 +351,25 @@ async fn user_count(pool: &PgPool) -> i64 {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn bootstrap_admin_refuses_a_short_password(pool: PgPool) {
-    for weak in ["short", "elevenchars", "  padded-1234  ", "ستة حروف"] {
+    for weak in [
+        "short",
+        "elevenchars",
+        "  padded-1234  ",
+        "ستة حروف",
+        " ",
+        "            ",
+        "\t\n",
+    ] {
         let result = bootstrap_admin(&pool, Some(weak.into())).await;
         assert!(
             matches!(result, Err(BootstrapError::WeakPassword)),
             "{weak:?}: {result:?}"
         );
     }
+    assert_eq!(user_count(&pool).await, 0);
+
+    // Only a truly empty value counts as "not set": a warning, no user.
+    bootstrap_admin(&pool, Some(String::new())).await.unwrap();
     assert_eq!(user_count(&pool).await, 0);
 
     // Exactly 12 characters passes (counted in characters, after trimming).
