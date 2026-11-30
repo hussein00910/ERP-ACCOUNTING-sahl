@@ -22,12 +22,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
-mod financial;
-mod ledger;
-
-pub use financial::{balance_sheet, income_statement};
-pub use ledger::general_ledger;
-
 use crate::{
     accounts::parse_kind,
     auth::AuthUser,
@@ -36,16 +30,32 @@ use crate::{
     state::AppState,
 };
 
+mod financial;
+mod ledger;
+
+pub use financial::{balance_sheet, income_statement};
+pub use ledger::general_ledger;
+
 /// Permission needed by every report.
 const READ_PERMISSION: &str = "reports.read";
 
 const OVERFLOW: ApiError = ApiError::Unprocessable("amount_overflow");
 
-/// Most lines one account statement returns. A window with more is a 422
-/// `too_many_rows` (narrow the dates); the query reads at most one more than
-/// this, so a huge account is never loaded whole. Keep in step with the Arabic
-/// message for `too_many_rows` in `error.rs`.
+/// Most lines one account statement returns, and also the most lines the
+/// general ledger returns over all its accounts together. A window with more
+/// is a 422 `too_many_rows` (narrow the dates or the accounts); the query
+/// reads at most one more than this, so a huge window is never loaded whole.
+/// Keep in step with the Arabic message for `too_many_rows` in `error.rs`.
 pub(crate) const MAX_STATEMENT_ROWS: usize = 20_000;
+
+/// The `LIMIT` of a statement query: one more than the cap, so that a window
+/// over it is noticed without being loaded whole.
+fn fetch_limit() -> Result<i64, ApiError> {
+    i64::try_from(MAX_STATEMENT_ROWS + 1).map_err(|_| ApiError::Internal)
+}
+
+/// One journal line of a statement: `(entry id, date, memo, debit, credit)`.
+type StatementLine = (i64, String, String, i64, i64);
 
 /// Starts a transaction that sees one consistent snapshot, so the opening
 /// balance and the lines of a statement always agree.
@@ -63,6 +73,33 @@ fn parse_halalas(text: &str) -> Result<Money, ApiError> {
     text.parse::<i64>()
         .map(Money::from_halalas)
         .map_err(|_| OVERFLOW)
+}
+
+/// Narrows an exact (`i128`) total to `i64` halalas. A total that is beyond
+/// `i64` is a 422 `amount_overflow`; the sums that make it up may be anything,
+/// so the answer does not depend on the order they were added in.
+fn exact_total(sum: i128) -> Result<Money, ApiError> {
+    i64::try_from(sum)
+        .map(Money::from_halalas)
+        .map_err(|_| OVERFLOW)
+}
+
+/// A net (debit minus credit) balance measured on the account's normal side:
+/// as is for a debit-normal account, negated for a credit-normal one (`i64::MIN`
+/// has no negative, which is an overflow).
+fn on_normal_side(side: Side, net: Money) -> Result<Money, ApiError> {
+    match side {
+        Side::Debit => Ok(net),
+        Side::Credit => net.checked_neg().ok_or(OVERFLOW),
+    }
+}
+
+/// The `normal_side` value of the JSON reports.
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Debit => "debit",
+        Side::Credit => "credit",
+    }
 }
 
 /// Parses the optional `branch_id` filter. A value that is not an integer
@@ -179,15 +216,14 @@ struct StatementBody {
     closing: Money,
 }
 
-/// Turns the `(entry id, date, memo, debit, credit)` lines of one account into
-/// statement rows. The running balance starts at `opening` (already on the
+/// Turns the [`StatementLine`]s of one account into statement rows. The running balance starts at `opening` (already on the
 /// account's `normal_side`) and each line moves it towards that side (debit
 /// minus credit for a debit-normal account, credit minus debit otherwise). A
 /// sum that does not fit `i64` halalas is a 422 `amount_overflow`.
 fn statement_rows(
     normal_side: Side,
     opening: Money,
-    lines: Vec<(i64, String, String, i64, i64)>,
+    lines: Vec<StatementLine>,
 ) -> Result<StatementBody, ApiError> {
     // The signed effect of a line on the balance: positive when it moves the
     // account towards its normal side. Both amounts are non-negative, so the
@@ -314,12 +350,9 @@ pub async fn account_statement(
     .fetch_one(&mut *tx)
     .await?;
     let opening_net = parse_halalas(&opening_net)?;
-    let opening = match normal_side {
-        Side::Debit => opening_net,
-        Side::Credit => Money::ZERO.checked_sub(opening_net).ok_or(OVERFLOW)?,
-    };
+    let opening = on_normal_side(normal_side, opening_net)?;
 
-    let lines: Vec<(i64, String, String, i64, i64)> = sqlx::query_as(
+    let lines: Vec<StatementLine> = sqlx::query_as(
         "SELECT e.id, to_char(e.entry_date, 'YYYY-MM-DD'),
                 COALESCE(NULLIF(btrim(l.memo), ''), e.memo),
                 l.debit_halalas, l.credit_halalas
@@ -334,7 +367,7 @@ pub async fn account_statement(
     .bind(from.to_string())
     .bind(to.to_string())
     .bind(branch)
-    .bind(i64::try_from(MAX_STATEMENT_ROWS + 1).map_err(|_| ApiError::Internal)?)
+    .bind(fetch_limit()?)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -350,10 +383,7 @@ pub async fn account_statement(
             "code": code,
             "name_ar": name_ar,
             "kind": kind,
-            "normal_side": match normal_side {
-                Side::Debit => "debit",
-                Side::Credit => "credit",
-            },
+            "normal_side": side_name(normal_side),
         },
         "from": from.to_string(),
         "to": to.to_string(),

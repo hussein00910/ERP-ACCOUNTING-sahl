@@ -6,13 +6,14 @@ use axum::{
     Json,
     extract::{Query, State, rejection::QueryRejection},
 };
-use erp_core::{Money, Side};
+use erp_core::Money;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    MAX_STATEMENT_ROWS, OVERFLOW, READ_PERMISSION, ensure_branch_exists, parse_branch_id,
-    parse_halalas, query_rejected, read_tx, required_date, statement_rows,
+    MAX_STATEMENT_ROWS, READ_PERMISSION, StatementLine, ensure_branch_exists, fetch_limit,
+    on_normal_side, parse_branch_id, parse_halalas, query_rejected, read_tx, required_date,
+    side_name, statement_rows,
 };
 use crate::{
     accounts::parse_kind, auth::AuthUser, error::ApiError, journal::parse_code, state::AppState,
@@ -51,8 +52,8 @@ struct LedgerAccount {
     kind: String,
     /// Net (debit minus credit) of all lines dated before the window.
     opening_net: Money,
-    /// `(entry id, date, memo, debit, credit)` lines inside the window.
-    lines: Vec<(i64, String, String, i64, i64)>,
+    /// The lines inside the window.
+    lines: Vec<StatementLine>,
 }
 
 /// One line of the window with the account it belongs to.
@@ -150,7 +151,7 @@ pub async fn general_ledger(
     .bind(branch)
     .bind(&account_from)
     .bind(&account_to)
-    .bind(i64::try_from(MAX_STATEMENT_ROWS + 1).map_err(|_| ApiError::Internal)?)
+    .bind(fetch_limit()?)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -194,12 +195,7 @@ pub async fn general_ledger(
                 tracing::error!(account = %code, kind = account.kind, "stored account has an unknown kind");
                 ApiError::Internal
             })?;
-        let opening = match normal_side {
-            Side::Debit => account.opening_net,
-            Side::Credit => Money::ZERO
-                .checked_sub(account.opening_net)
-                .ok_or(OVERFLOW)?,
-        };
+        let opening = on_normal_side(normal_side, account.opening_net)?;
         let body = statement_rows(normal_side, opening, account.lines)?;
         out.push(json!({
             "account": {
@@ -207,10 +203,7 @@ pub async fn general_ledger(
                 "code": code,
                 "name_ar": account.name_ar,
                 "kind": account.kind,
-                "normal_side": match normal_side {
-                    Side::Debit => "debit",
-                    Side::Credit => "credit",
-                },
+                "normal_side": side_name(normal_side),
             },
             "opening_balance": opening.to_string(),
             "rows": body.rows,

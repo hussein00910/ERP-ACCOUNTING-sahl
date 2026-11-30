@@ -480,7 +480,8 @@ async fn income_statement_branch_filter(pool: PgPool) {
     assert_eq!(all["expenses"]["total"], "320.00");
     assert_eq!(all["net_income"], "880.00");
 
-    // A closed branch stays readable; an unknown one is a 422.
+    // A closed branch stays readable (an unknown branch is a 422, checked in
+    // `income_statement_bad_params_422`).
     sqlx::query("UPDATE branches SET is_active = false WHERE id = $1")
         .bind(branch2)
         .execute(&pool)
@@ -604,6 +605,43 @@ async fn income_statement_overflow_422(pool: PgPool) {
     assert_eq!(body["net_income"], "90000000000000000.00");
     let (status, body) = get(&s, &uri("2026-05-01", "2026-05-02")).await;
     assert_overflow(status, &body);
+}
+
+/// A section total is the exact sum of its root accounts: only a total beyond
+/// `i64` is a 422, never a partial sum on the way (here 2^62 + 2^62 comes
+/// before the -0.01 that brings it back into range).
+#[sqlx::test(migrations = "../../migrations")]
+async fn income_statement_section_total_is_exact_not_order_dependent(pool: PgPool) {
+    let s = setup(&pool).await;
+    // Three revenue roots; in code order their amounts are 2^62 (4000, through
+    // its child 4100), 2^62 (4300) and -0.01 (4400).
+    add_account(&pool, "4300", "الخدمات", "revenue", None, true).await;
+    add_account(&pool, "4400", "المرتجعات", "revenue", None, true).await;
+    insert_raw_entry(&pool, "2026-02-10", "1100", "4100", HALF).await;
+    insert_raw_entry(&pool, "2026-02-11", "1100", "4300", HALF).await;
+    let uri = |to: &str| format!("/reports/income-statement?from=2026-02-10&to={to}");
+
+    // Control: without the -0.01 the exact total is 2^63, beyond `i64`.
+    let (status, body) = get(&s, &uri("2026-02-11")).await;
+    assert_overflow(status, &body);
+
+    // A debit to the third revenue root: the exact total is `i64::MAX`, so it
+    // is a 200 although 2^62 + 2^62 alone would have overflowed.
+    insert_raw_entry(&pool, "2026-02-12", "4400", "1100", 1).await;
+    let (status, body) = get(&s, &uri("2026-02-12")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        rows(&body["revenue"]),
+        [
+            row("4000", 0, false, "46116860184273879.04"),
+            row("4100", 1, true, "46116860184273879.04"),
+            row("4300", 0, true, "46116860184273879.04"),
+            row("4400", 0, true, "-0.01"),
+        ]
+    );
+    assert_eq!(body["revenue"]["total"], "92233720368547758.07");
+    assert_eq!(body["expenses"]["total"], "0.00");
+    assert_eq!(body["net_income"], "92233720368547758.07");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1329,8 +1367,8 @@ async fn branch_with_code(pool: &PgPool, code: &str) -> i64 {
 ///
 /// Every entry is balanced, so `assets = liabilities + equity + net income`
 /// always holds as a number: in (a) that number itself is beyond `i64`, and
-/// (b) is the case where it fits but a partial sum on the way to it (the
-/// order is liabilities, equity, net income) does not. (c) is the net income
+/// in (b) it fits although a partial sum on the way (liabilities + equity)
+/// does not, which is fine because totals are exact. (c) is the net income
 /// subtraction itself; (d) to (f) overflow earlier still, in an account
 /// balance read from the database or in a group's roll-up.
 #[sqlx::test(migrations = "../../migrations")]
@@ -1344,8 +1382,9 @@ async fn balance_sheet_overflow_422(pool: PgPool) {
     };
 
     // (a) The assets section total: two root asset accounts, 1000 (group of
-    // 1100) and 1500, each of 2^62 (46116860184273879.04). Each root fits and
-    // the other sections are small; their sum is one halala beyond `i64`.
+    // 1100) and 1500, of 2^62 (46116860184273879.04) each once the last
+    // entry below is in. Each root fits and the other sections are small, but
+    // the exact total of the roots, 2^63, is one halala beyond `i64`.
     let b = branch_with_code(&pool, "A").await;
     insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "3100", HALF).await;
     insert_raw_entry_in(&pool, b, "2026-01-02", "1500", "4100", HALF - 1).await;
@@ -1376,9 +1415,8 @@ async fn balance_sheet_overflow_422(pool: PgPool) {
     let (status, body) = get(&s, &sheet(b, "2026-01-03")).await;
     assert_overflow(status, &body);
 
-    // (b) The liabilities + equity + net income sum. Assets fit (they end
-    // at `i64::MAX`), liabilities, equity and net income each fit, but
-    // liabilities + equity is 2^63 before the one-halala loss is added.
+    // (b) Liabilities + equity is 2^63 before the one-halala loss is added,
+    // so a partial sum overflows `i64`; the exact final total, 2^63 - 1, fits.
     let b = branch_with_code(&pool, "B").await;
     insert_raw_entry_in(&pool, b, "2026-01-01", "1100", "3100", HALF).await;
     insert_raw_entry_in(&pool, b, "2026-01-02", "1500", "2100", HALF - 1).await;
@@ -1398,11 +1436,23 @@ async fn balance_sheet_overflow_422(pool: PgPool) {
         )
     );
     insert_raw_entry_in(&pool, b, "2026-01-04", "1500", "2100", 1).await;
-    // One halala more liabilities: assets are `i64::MAX` now (they still
-    // fit), as do liabilities and equity alone and the net income of -0.01;
-    // only liabilities + equity, 2^63, is beyond `i64`.
+    // One halala more liabilities: liabilities + equity is 2^63, beyond `i64`
+    // as a partial sum, but the loss of 0.01 brings the exact total back to
+    // `i64::MAX`, which is also the assets: partial sum overflows, exact final
+    // total fits -> 200.
     let (status, body) = get(&s, &sheet(b, "2026-01-04")).await;
-    assert_overflow(status, &body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        sheet_totals(&body),
+        totals(
+            "92233720368547758.07",
+            "46116860184273879.04",
+            "46116860184273879.04",
+            "-0.01",
+            "92233720368547758.07",
+            true
+        )
+    );
 
     // (c) Net income: revenue 9e18 against expenses of -(i64::MAX - 9e18)
     // (a credit to an expense account). Assets and liabilities fit.

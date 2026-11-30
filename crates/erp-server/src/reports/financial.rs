@@ -7,14 +7,14 @@ use axum::{
     Json,
     extract::{Query, State, rejection::QueryRejection},
 };
-use erp_core::{AccountKind, Date, Money, RolledAccount, Side, rollup};
+use erp_core::{AccountKind, Date, Money, RolledAccount, rollup};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    OVERFLOW, READ_PERMISSION, ensure_branch_exists, parse_branch_id, parse_halalas,
-    query_rejected, read_tx, required_date,
+    OVERFLOW, READ_PERMISSION, ensure_branch_exists, exact_total, on_normal_side, parse_branch_id,
+    parse_halalas, query_rejected, read_tx, required_date,
 };
 use crate::{
     accounts::{load_chart_from, parse_kind},
@@ -80,11 +80,7 @@ pub(super) async fn natural_balances(
                 tracing::error!(account = %row.code, kind = row.kind, "stored account has an unknown kind");
                 ApiError::Internal
             })?;
-        let net = parse_halalas(&row.net)?;
-        let balance = match side {
-            Side::Debit => net,
-            Side::Credit => net.checked_neg().ok_or(OVERFLOW)?,
-        };
+        let balance = on_normal_side(side, parse_halalas(&row.net)?)?;
         balances.insert(row.code, balance);
     }
     Ok(balances)
@@ -100,13 +96,15 @@ pub struct IncomeStatementQuery {
 }
 
 /// The rows of one kind out of a roll-up, and their total: the sum of the
-/// root accounts, each of which already includes its descendants.
+/// root accounts, each of which already includes its descendants. The sum is
+/// exact (like the roll-up's), so only a total beyond `i64` is an overflow,
+/// whatever order the roots come in.
 fn section(rolled: &[RolledAccount], kind: AccountKind) -> Result<(Vec<Value>, Money), ApiError> {
     let mut rows = Vec::new();
-    let mut total = Money::ZERO;
+    let mut total: i128 = 0;
     for account in rolled.iter().filter(|a| a.kind == kind) {
         if account.depth == 0 {
-            total = total.checked_add(account.amount).ok_or(OVERFLOW)?;
+            total += i128::from(account.amount.halalas());
         }
         rows.push(json!({
             "code": account.code,
@@ -116,7 +114,7 @@ fn section(rolled: &[RolledAccount], kind: AccountKind) -> Result<(Vec<Value>, M
             "amount": account.amount.to_string(),
         }));
     }
-    Ok((rows, total))
+    Ok((rows, exact_total(total)?))
 }
 
 /// `GET /reports/income-statement?from=&to=&branch_id=`: revenue and expenses
@@ -205,10 +203,11 @@ pub struct BalanceSheetQuery {
 ///
 /// Reversed entries stay in the books: an entry and its reversal both count.
 /// The chart and all balances are read on one snapshot, so they always
-/// agree. Any amount (a balance, a roll-up, a section total, `net_income`,
-/// or a partial sum on the way to `total_liabilities_and_equity`, which is
-/// taken in that order) that does not fit `i64` halalas is a 422
-/// `amount_overflow`.
+/// agree. Section totals and `total_liabilities_and_equity` are summed
+/// exactly, so the rule is: any amount that is shown (a balance, a roll-up, a
+/// section total, `net_income`, `total_liabilities_and_equity`) and whose
+/// exact value does not fit `i64` halalas is a 422 `amount_overflow`; a
+/// partial sum on the way never is.
 pub async fn balance_sheet(
     user: AuthUser,
     State(state): State<AppState>,
@@ -223,20 +222,18 @@ pub async fn balance_sheet(
     let mut tx = read_tx(&state.pool).await?;
     ensure_branch_exists(&mut tx, branch).await?;
     let chart = load_chart_from(&mut *tx).await?;
-    let mut balances = natural_balances(
+    // All five kinds in one scan: net income is cumulative (the same `as_of`
+    // and branch, no `from`), and one roll-up of the whole chart serves every
+    // section since a code has one kind.
+    let balances = natural_balances(
         &mut tx,
-        &["asset", "liability", "equity"],
+        &["asset", "liability", "equity", "revenue", "expense"],
         None,
         as_of,
         branch,
     )
     .await?;
-    // Net income is cumulative: the same `as_of` and branch, but no `from`.
-    let earnings = natural_balances(&mut tx, &["revenue", "expense"], None, as_of, branch).await?;
     tx.commit().await?;
-    // The two maps never share an account (a code has one kind), so one
-    // roll-up of the whole chart serves both.
-    balances.extend(earnings);
 
     let rolled = rollup(&chart, &balances).ok_or(OVERFLOW)?;
     let (asset_rows, assets_total) = section(&rolled, AccountKind::Asset)?;
@@ -246,10 +243,11 @@ pub async fn balance_sheet(
     let (_, revenue_total) = section(&rolled, AccountKind::Revenue)?;
     let (_, expense_total) = section(&rolled, AccountKind::Expense)?;
     let net_income = revenue_total.checked_sub(expense_total).ok_or(OVERFLOW)?;
-    let total_liabilities_and_equity = liabilities_total
-        .checked_add(equity_total)
-        .and_then(|sum| sum.checked_add(net_income))
-        .ok_or(OVERFLOW)?;
+    let total_liabilities_and_equity = exact_total(
+        i128::from(liabilities_total.halalas())
+            + i128::from(equity_total.halalas())
+            + i128::from(net_income.halalas()),
+    )?;
 
     Ok(Json(json!({
         "as_of": as_of.map(|d| d.to_string()),
