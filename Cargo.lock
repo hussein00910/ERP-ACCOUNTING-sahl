@@ -299,6 +299,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "erp-core",
  "getrandom",
  "hex",
  "http-body-util",

@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use argon2::{Argon2, Params, PasswordHasher};
 use axum::{
-    Router,
     body::Body,
     http::{Request, StatusCode, header},
 };
@@ -12,83 +10,11 @@ use erp_server::{
     auth::{AuthUser, bootstrap_admin},
     router,
 };
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tower::ServiceExt;
 
-/// Fast-but-valid Argon2id PHC hash for tests (production uses crate defaults).
-fn fast_hash(password: &str) -> String {
-    let params = Params::new(Params::MIN_M_COST, 1, 1, None).unwrap();
-    Argon2::from(params)
-        .hash_password(password.as_bytes())
-        .unwrap()
-        .to_string()
-}
-
-async fn create_user(
-    pool: &PgPool,
-    username: &str,
-    password: &str,
-    role: &str,
-    active: bool,
-) -> i64 {
-    sqlx::query_scalar(
-        "INSERT INTO users (username, password_hash, role_id, active)
-         SELECT $1, $2, id, $4 FROM roles WHERE name = $3
-         RETURNING id",
-    )
-    .bind(username)
-    .bind(fast_hash(password))
-    .bind(role)
-    .bind(active)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
-async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
-    let response = app.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let body = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
-    };
-    (status, body)
-}
-
-fn login_request(username: &str, password: &str) -> Request<Body> {
-    Request::post("/auth/login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            json!({ "username": username, "password": password }).to_string(),
-        ))
-        .unwrap()
-}
-
-fn me_request(token: Option<&str>) -> Request<Body> {
-    let mut builder = Request::get("/auth/me");
-    if let Some(token) = token {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    builder.body(Body::empty()).unwrap()
-}
-
-async fn count_audit(pool: &PgPool, action: &str) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = $1")
-        .bind(action)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-async fn login_token(app: &Router, username: &str, password: &str) -> String {
-    let (status, body) = send(app, login_request(username, password)).await;
-    assert_eq!(status, StatusCode::OK, "login failed: {body}");
-    body["token"].as_str().unwrap().to_string()
-}
+mod common;
+use common::{count_audit, create_user, login_request, login_token, me_request, send};
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn login_ok_returns_token(pool: PgPool) {
@@ -361,4 +287,35 @@ async fn journal_created_by_references_users(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(fk, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn malformed_login_body_422_invalid_body(pool: PgPool) {
+    let app = router(AppState { pool });
+
+    let cases = [
+        // Malformed JSON.
+        Request::post("/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{not json"))
+            .unwrap(),
+        // Missing field.
+        Request::post("/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "username": "sara" }).to_string()))
+            .unwrap(),
+        // Wrong content type.
+        Request::post("/auth/login")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(Body::from(
+                json!({ "username": "sara", "password": "x" }).to_string(),
+            ))
+            .unwrap(),
+    ];
+    for request in cases {
+        let (status, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["code"], "invalid_body");
+        assert!(!body["message_ar"].as_str().unwrap().is_empty());
+    }
 }

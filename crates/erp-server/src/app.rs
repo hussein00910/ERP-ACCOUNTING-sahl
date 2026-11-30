@@ -5,7 +5,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-use crate::{auth, error::ApiError, state::AppState};
+use crate::{accounts, auth, error::ApiError, state::AppState};
 
 /// Builds the application router.
 pub fn router(state: AppState) -> Router {
@@ -13,6 +13,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/auth/login", post(auth::login))
         .route("/auth/me", get(auth::me))
+        .route("/accounts", get(accounts::list).post(accounts::create))
         .with_state(state)
 }
 

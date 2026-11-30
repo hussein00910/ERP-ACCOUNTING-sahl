@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use crate::{
     audit::{audit, audit_committed},
     error::ApiError,
+    json::ApiJson,
     state::AppState,
 };
 
@@ -174,7 +175,7 @@ pub struct LoginResponse {
 /// give the same 401, and each failure is audited.
 pub async fn login(
     State(state): State<AppState>,
-    Json(req): Json<LoginRequest>,
+    ApiJson(req): ApiJson<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
     let row: Option<(i64, String, bool)> =
         sqlx::query_as("SELECT id, password_hash, active FROM users WHERE username = $1")
