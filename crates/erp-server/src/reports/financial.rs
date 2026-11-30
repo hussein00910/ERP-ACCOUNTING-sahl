@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use axum::{
-    Json,
     extract::{Query, State, rejection::QueryRejection},
+    response::Response,
 };
 use erp_core::{AccountKind, Date, Money, RolledAccount, rollup};
 use serde::Deserialize;
@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    OVERFLOW, READ_PERMISSION, ensure_branch_exists, exact_total, on_normal_side, parse_branch_id,
-    parse_halalas, query_rejected, read_tx, required_date,
+    OVERFLOW, READ_PERMISSION, Report, ensure_branch_exists, exact_total, on_normal_side,
+    parse_branch_id, parse_export, parse_halalas, query_rejected, read_tx, required_date, respond,
 };
 use crate::{
     accounts::{load_chart_from, parse_kind},
@@ -93,6 +93,10 @@ pub struct IncomeStatementQuery {
     /// `YYYY-MM-DD`, last day of the period (inclusive).
     to: Option<String>,
     branch_id: Option<String>,
+    /// `json` (default), `pdf` or `xlsx`.
+    format: Option<String>,
+    /// `ar` (default) or `en`; only used for files.
+    lang: Option<String>,
 }
 
 /// The rows of one kind out of a roll-up, and their total: the sum of the
@@ -133,9 +137,11 @@ pub async fn income_statement(
     user: AuthUser,
     State(state): State<AppState>,
     query: Result<Query<IncomeStatementQuery>, QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     user.authorize(&state.pool, READ_PERMISSION).await?;
     let Query(query) = query.map_err(|r| query_rejected(&r))?;
+    let export = parse_export(query.format.as_deref(), query.lang.as_deref())?;
+    export.authorize(&state.pool, &user).await?;
 
     let from = required_date(query.from.as_deref())?;
     let to = required_date(query.to.as_deref())?;
@@ -164,14 +170,15 @@ pub async fn income_statement(
     let (expense_rows, expense_total) = section(&rolled, AccountKind::Expense)?;
     let net_income = revenue_total.checked_sub(expense_total).ok_or(OVERFLOW)?;
 
-    Ok(Json(json!({
+    let value = json!({
         "from": from.to_string(),
         "to": to.to_string(),
         "branch_id": branch,
         "revenue": { "rows": revenue_rows, "total": revenue_total.to_string() },
         "expenses": { "rows": expense_rows, "total": expense_total.to_string() },
         "net_income": net_income.to_string(),
-    })))
+    });
+    respond(&state, &user, export, Report::IncomeStatement, value).await
 }
 
 #[derive(Deserialize)]
@@ -179,6 +186,10 @@ pub struct BalanceSheetQuery {
     /// `YYYY-MM-DD`: only entries dated on or before it count (inclusive).
     as_of: Option<String>,
     branch_id: Option<String>,
+    /// `json` (default), `pdf` or `xlsx`.
+    format: Option<String>,
+    /// `ar` (default) or `en`; only used for files.
+    lang: Option<String>,
 }
 
 /// `GET /reports/balance-sheet?as_of=&branch_id=`: assets, liabilities and
@@ -212,9 +223,11 @@ pub async fn balance_sheet(
     user: AuthUser,
     State(state): State<AppState>,
     query: Result<Query<BalanceSheetQuery>, QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     user.authorize(&state.pool, READ_PERMISSION).await?;
     let Query(query) = query.map_err(|r| query_rejected(&r))?;
+    let export = parse_export(query.format.as_deref(), query.lang.as_deref())?;
+    export.authorize(&state.pool, &user).await?;
 
     let as_of: Option<Date> = query.as_of.as_deref().map(parse_date).transpose()?;
     let branch = parse_branch_id(query.branch_id.as_deref())?;
@@ -249,7 +262,7 @@ pub async fn balance_sheet(
             + i128::from(net_income.halalas()),
     )?;
 
-    Ok(Json(json!({
+    let value = json!({
         "as_of": as_of.map(|d| d.to_string()),
         "branch_id": branch,
         "assets": { "rows": asset_rows, "total": assets_total.to_string() },
@@ -258,5 +271,6 @@ pub async fn balance_sheet(
         "net_income": net_income.to_string(),
         "total_liabilities_and_equity": total_liabilities_and_equity.to_string(),
         "balanced": assets_total == total_liabilities_and_equity,
-    })))
+    });
+    respond(&state, &user, export, Report::BalanceSheet, value).await
 }

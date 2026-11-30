@@ -12,7 +12,7 @@ mod pdf;
 mod text;
 mod xlsx;
 
-pub use doc::{Cell, Column, ColumnKind, Lang, ReportDoc, Row, RowStyle, Section};
+pub use doc::{Cell, Column, ColumnKind, Lang, MAX_INDENT, ReportDoc, Row, RowStyle, Section};
 pub use error::ExportError;
 pub use format::format_money;
 pub use pdf::render_pdf;

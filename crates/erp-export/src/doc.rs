@@ -16,8 +16,8 @@ impl Lang {
     }
 }
 
-/// Largest allowed row indent level.
-const MAX_INDENT: u8 = 8;
+/// Largest allowed row indent level (deeper rows must be clamped by the caller).
+pub const MAX_INDENT: u8 = 8;
 
 /// A whole report: title, metadata lines and tabular sections.
 #[derive(Debug, Clone, PartialEq, Eq)]

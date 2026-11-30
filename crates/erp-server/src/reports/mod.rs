@@ -13,8 +13,8 @@
 //! Reversed entries stay in the books: the original and its reversal are
 //! both reported, and they net to zero together.
 //!
-//! The trial balance and the account statement can also be downloaded as a
-//! PDF or Excel file (`format`, `lang`); see [`export`] for the rules.
+//! Every report can also be downloaded as a PDF or Excel file (`format`,
+//! `lang`); see [`export`] for the rules.
 
 use axum::{
     extract::{Query, State, rejection::QueryRejection},
@@ -37,7 +37,7 @@ mod export;
 mod financial;
 mod ledger;
 
-use export::{Report, parse_export};
+use export::{Report, parse_export, respond};
 
 pub use financial::{balance_sheet, income_statement};
 pub use ledger::general_ledger;
@@ -216,7 +216,7 @@ pub async fn trial_balance(
         "total_credit": total_credit.to_string(),
         "balanced": total_debit == total_credit,
     });
-    export::respond(&state, &user, export, Report::TrialBalance, value).await
+    respond(&state, &user, export, Report::TrialBalance, value).await
 }
 
 /// The lines of one account as statement rows, with their totals.
@@ -413,5 +413,5 @@ pub async fn account_statement(
         "total_credit": body.total_credit.to_string(),
         "closing_balance": body.closing.to_string(),
     });
-    export::respond(&state, &user, export, Report::AccountStatement, value).await
+    respond(&state, &user, export, Report::AccountStatement, value).await
 }

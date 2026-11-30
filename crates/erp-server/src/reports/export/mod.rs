@@ -31,7 +31,10 @@ use crate::{
 
 mod docs;
 
-use docs::{field, opt_i64, opt_str, pick, statement_doc, str_field, trial_balance_doc};
+use docs::{
+    balance_sheet_doc, field, income_statement_doc, ledger_doc, opt_i64, opt_str, pick,
+    statement_doc, str_field, trial_balance_doc,
+};
 
 /// Permission needed, on top of `reports.read`, to download a report file.
 const EXPORT_PERMISSION: &str = "reports.export";
@@ -94,6 +97,9 @@ pub(super) fn parse_export(
 pub(super) enum Report {
     TrialBalance,
     AccountStatement,
+    GeneralLedger,
+    IncomeStatement,
+    BalanceSheet,
 }
 
 impl Report {
@@ -102,6 +108,9 @@ impl Report {
         match self {
             Self::TrialBalance => "trial-balance",
             Self::AccountStatement => "account-statement",
+            Self::GeneralLedger => "general-ledger",
+            Self::IncomeStatement => "income-statement",
+            Self::BalanceSheet => "balance-sheet",
         }
     }
 
@@ -110,6 +119,9 @@ impl Report {
         match self {
             Self::TrialBalance => trial_balance_doc(value, lang, branch),
             Self::AccountStatement => statement_doc(value, lang, branch),
+            Self::GeneralLedger => ledger_doc(value, lang, branch),
+            Self::IncomeStatement => income_statement_doc(value, lang, branch),
+            Self::BalanceSheet => balance_sheet_doc(value, lang, branch),
         }
     }
 
@@ -117,7 +129,7 @@ impl Report {
     /// row (an absent optional parameter is `null`).
     fn filters(self, value: &Value) -> Result<Value, ApiError> {
         Ok(match self {
-            Self::TrialBalance => json!({
+            Self::TrialBalance | Self::BalanceSheet => json!({
                 "as_of": opt_str(value, "as_of")?,
                 "branch_id": opt_i64(value, "branch_id")?,
             }),
@@ -127,29 +139,42 @@ impl Report {
                 "to": str_field(value, "to")?,
                 "branch_id": opt_i64(value, "branch_id")?,
             }),
+            Self::GeneralLedger => json!({
+                "from": str_field(value, "from")?,
+                "to": str_field(value, "to")?,
+                "branch_id": opt_i64(value, "branch_id")?,
+                "account_from": opt_str(value, "account_from")?,
+                "account_to": opt_str(value, "account_to")?,
+            }),
+            Self::IncomeStatement => json!({
+                "from": str_field(value, "from")?,
+                "to": str_field(value, "to")?,
+                "branch_id": opt_i64(value, "branch_id")?,
+            }),
         })
     }
 
     /// The file name without extension, before [`sanitize_stem`]: the slug
-    /// and the report's date (`as_of`, else `to`, else `all`); the statement
-    /// also names its account and window.
+    /// and the report's date (`as_of`, or `all` when it is absent, for the
+    /// reports as of a date; `to` for the reports over a window). The
+    /// statement also names its account and window. Read with the same
+    /// strict readers as the converters.
     fn file_stem(self, value: &Value) -> Result<String, ApiError> {
-        match self {
-            Self::AccountStatement => Ok(format!(
-                "{}-{}-{}_{}",
-                self.slug(),
+        let slug = self.slug();
+        Ok(match self {
+            Self::AccountStatement => format!(
+                "{slug}-{}-{}_{}",
                 str_field(field(value, "account")?, "code")?,
                 str_field(value, "from")?,
                 str_field(value, "to")?,
-            )),
-            Self::TrialBalance => {
-                let date = match value.get("as_of").and_then(Value::as_str) {
-                    Some(as_of) => as_of,
-                    None => value.get("to").and_then(Value::as_str).unwrap_or("all"),
-                };
-                Ok(format!("{}-{date}", self.slug()))
+            ),
+            Self::TrialBalance | Self::BalanceSheet => {
+                format!("{slug}-{}", opt_str(value, "as_of")?.unwrap_or("all"))
             }
-        }
+            Self::GeneralLedger | Self::IncomeStatement => {
+                format!("{slug}-{}", str_field(value, "to")?)
+            }
+        })
     }
 }
 
@@ -243,6 +268,10 @@ async fn branch_label(pool: &PgPool, value: &Value, lang: Lang) -> Result<String
     let Some(id) = opt_i64(value, "branch_id")? else {
         return Ok(pick(lang, "جميع الفروع", "All branches"));
     };
+    // Read after the report's snapshot transaction has ended: a branch is
+    // never deleted (it is only deactivated, and reports ignore `is_active`),
+    // so the branch the report was built for is still here. A missing row
+    // would be a server bug, answered with a 500.
     let row: Option<(String, String, Option<String>)> =
         sqlx::query_as("SELECT code, name_ar, name_en FROM branches WHERE id = $1")
             .bind(id)
@@ -312,6 +341,9 @@ mod tests {
     fn slugs() {
         assert_eq!(Report::TrialBalance.slug(), "trial-balance");
         assert_eq!(Report::AccountStatement.slug(), "account-statement");
+        assert_eq!(Report::GeneralLedger.slug(), "general-ledger");
+        assert_eq!(Report::IncomeStatement.slug(), "income-statement");
+        assert_eq!(Report::BalanceSheet.slug(), "balance-sheet");
     }
 
     #[test]
@@ -332,5 +364,98 @@ mod tests {
             Report::AccountStatement.filters(&json!({ "from": "2026-01-01" })),
             Err(ApiError::Internal)
         ));
+    }
+
+    #[test]
+    fn filters_echo_the_report_parameters() {
+        let ledger = json!({
+            "from": "2026-01-01", "to": "2026-03-31", "branch_id": 2,
+            "account_from": "1100", "account_to": null, "accounts": [],
+        });
+        assert_eq!(
+            Report::GeneralLedger.filters(&ledger).unwrap(),
+            json!({
+                "from": "2026-01-01", "to": "2026-03-31", "branch_id": 2,
+                "account_from": "1100", "account_to": null,
+            })
+        );
+        let income = json!({ "from": "2026-01-01", "to": "2026-03-31", "branch_id": null });
+        assert_eq!(
+            Report::IncomeStatement.filters(&income).unwrap(),
+            json!({ "from": "2026-01-01", "to": "2026-03-31", "branch_id": null })
+        );
+        let sheet = json!({ "as_of": null, "branch_id": 1 });
+        assert_eq!(
+            Report::BalanceSheet.filters(&sheet).unwrap(),
+            json!({ "as_of": null, "branch_id": 1 })
+        );
+        // A key the report echoes must be there.
+        assert!(matches!(
+            Report::GeneralLedger.filters(&income),
+            Err(ApiError::Internal)
+        ));
+        assert!(matches!(
+            Report::IncomeStatement.filters(&json!({ "from": "2026-01-01" })),
+            Err(ApiError::Internal)
+        ));
+    }
+
+    #[test]
+    fn file_stems_follow_the_report_date() {
+        let stem = |report: Report, value: Value| report.file_stem(&value).unwrap();
+        assert_eq!(
+            stem(Report::TrialBalance, json!({ "as_of": null })),
+            "trial-balance-all"
+        );
+        assert_eq!(
+            stem(Report::TrialBalance, json!({ "as_of": "2026-03-31" })),
+            "trial-balance-2026-03-31"
+        );
+        assert_eq!(
+            stem(Report::BalanceSheet, json!({ "as_of": null })),
+            "balance-sheet-all"
+        );
+        assert_eq!(
+            stem(Report::BalanceSheet, json!({ "as_of": "2026-03-31" })),
+            "balance-sheet-2026-03-31"
+        );
+        assert_eq!(
+            stem(Report::IncomeStatement, json!({ "to": "2026-03-31" })),
+            "income-statement-2026-03-31"
+        );
+        assert_eq!(
+            stem(Report::GeneralLedger, json!({ "to": "2026-03-31" })),
+            "general-ledger-2026-03-31"
+        );
+        assert_eq!(
+            stem(
+                Report::AccountStatement,
+                json!({ "account": { "code": "1100" }, "from": "2026-01-01", "to": "2026-03-31" })
+            ),
+            "account-statement-1100-2026-01-01_2026-03-31"
+        );
+    }
+
+    #[test]
+    fn file_stem_reads_its_date_strictly() {
+        // A missing key or the wrong type is a server bug, not a default.
+        for (report, value) in [
+            (Report::TrialBalance, json!({})),
+            (Report::TrialBalance, json!({ "as_of": 20260331 })),
+            (Report::BalanceSheet, json!({ "to": "2026-03-31" })),
+            (Report::BalanceSheet, json!({ "as_of": true })),
+            (Report::IncomeStatement, json!({ "as_of": "2026-03-31" })),
+            (Report::IncomeStatement, json!({ "to": null })),
+            (Report::GeneralLedger, json!({})),
+            (
+                Report::AccountStatement,
+                json!({ "from": "2026-01-01", "to": "2026-03-31" }),
+            ),
+        ] {
+            assert!(
+                matches!(report.file_stem(&value), Err(ApiError::Internal)),
+                "{report:?} {value}"
+            );
+        }
     }
 }

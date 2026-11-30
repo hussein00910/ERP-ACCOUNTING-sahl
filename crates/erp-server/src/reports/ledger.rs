@@ -3,17 +3,17 @@
 use std::collections::BTreeMap;
 
 use axum::{
-    Json,
     extract::{Query, State, rejection::QueryRejection},
+    response::Response,
 };
 use erp_core::Money;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{
-    MAX_STATEMENT_ROWS, READ_PERMISSION, StatementLine, ensure_branch_exists, fetch_limit,
-    on_normal_side, parse_branch_id, parse_halalas, query_rejected, read_tx, required_date,
-    side_name, statement_rows,
+    MAX_STATEMENT_ROWS, READ_PERMISSION, Report, StatementLine, ensure_branch_exists, fetch_limit,
+    on_normal_side, parse_branch_id, parse_export, parse_halalas, query_rejected, read_tx,
+    required_date, respond, side_name, statement_rows,
 };
 use crate::{
     accounts::parse_kind, auth::AuthUser, error::ApiError, journal::parse_code, state::AppState,
@@ -30,6 +30,10 @@ pub struct LedgerQuery {
     account_from: Option<String>,
     /// Highest account code listed (inclusive).
     account_to: Option<String>,
+    /// `json` (default), `pdf` or `xlsx`.
+    format: Option<String>,
+    /// `ar` (default) or `en`; only used for files.
+    lang: Option<String>,
 }
 
 /// An optional account-code bound: absent is no bound, an empty or invalid
@@ -80,14 +84,16 @@ struct WindowLine {
 /// bound may be given alone).
 ///
 /// More than [`MAX_STATEMENT_ROWS`] lines in the window, over all accounts
-/// together, is a 422 `too_many_rows`.
+/// together, is a 422 `too_many_rows` (a file is never built for it).
 pub async fn general_ledger(
     user: AuthUser,
     State(state): State<AppState>,
     query: Result<Query<LedgerQuery>, QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     user.authorize(&state.pool, READ_PERMISSION).await?;
     let Query(query) = query.map_err(|r| query_rejected(&r))?;
+    let export = parse_export(query.format.as_deref(), query.lang.as_deref())?;
+    export.authorize(&state.pool, &user).await?;
 
     let from = required_date(query.from.as_deref())?;
     let to = required_date(query.to.as_deref())?;
@@ -213,12 +219,13 @@ pub async fn general_ledger(
         }));
     }
 
-    Ok(Json(json!({
+    let value = json!({
         "from": from.to_string(),
         "to": to.to_string(),
         "branch_id": branch,
         "account_from": account_from,
         "account_to": account_to,
         "accounts": out,
-    })))
+    });
+    respond(&state, &user, export, Report::GeneralLedger, value).await
 }
