@@ -286,7 +286,7 @@ pub async fn account_statement(
             "memo": memo,
             "debit": debit.to_string(),
             "credit": credit.to_string(),
-            "balance": balance.to_string(),
+            "running_balance": balance.to_string(),
         }));
     }
 

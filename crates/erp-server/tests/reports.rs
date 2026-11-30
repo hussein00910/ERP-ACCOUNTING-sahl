@@ -405,7 +405,7 @@ async fn statement_activity(s: &Setup) -> Mixed {
     Mixed { sale, reversal }
 }
 
-/// (date, debit, credit, balance) of the rows of a statement response.
+/// (date, debit, credit, running_balance) of the rows of a statement response.
 fn st_rows(body: &Value) -> Vec<(String, String, String, String)> {
     body["rows"]
         .as_array()
@@ -416,7 +416,7 @@ fn st_rows(body: &Value) -> Vec<(String, String, String, String)> {
                 r["date"].as_str().unwrap().to_string(),
                 r["debit"].as_str().unwrap().to_string(),
                 r["credit"].as_str().unwrap().to_string(),
-                r["balance"].as_str().unwrap().to_string(),
+                r["running_balance"].as_str().unwrap().to_string(),
             )
         })
         .collect()
