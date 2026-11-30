@@ -294,6 +294,10 @@ name = "erp-core"
 version = "0.1.0"
 
 [[package]]
+name = "erp-export"
+version = "0.1.0"
+
+[[package]]
 name = "erp-server"
 version = "0.1.0"
 dependencies = [

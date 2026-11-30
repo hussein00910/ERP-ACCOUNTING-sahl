@@ -1,0 +1,11 @@
+[package]
+name = "erp-export"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Report export: neutral document model, validation and money formatting"
+
+[lints]
+workspace = true
+
+[dependencies]
