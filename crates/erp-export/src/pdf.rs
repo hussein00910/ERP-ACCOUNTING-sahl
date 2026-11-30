@@ -895,4 +895,63 @@ mod tests {
                 .collect::<Vec<_>>()
         );
     }
+
+    // ---- review focus: extremes ----
+
+    #[test]
+    fn render_money_extremes() {
+        let mut s = section("x", 2);
+        s.rows[0].cells[3] = Cell::Money(i64::MIN);
+        s.rows[1].cells[3] = Cell::Money(i64::MAX);
+        assert_renders(&doc(vec![s]));
+    }
+
+    fn narrow_text_section(text: String) -> Section {
+        Section {
+            heading: Some("ضيق".into()),
+            columns: vec![
+                col("Memo", ColumnKind::Text, 1),
+                col("Amount", ColumnKind::Money, 20),
+            ],
+            rows: vec![Row {
+                cells: vec![Cell::Text(text), Cell::Money(1)],
+                style: RowStyle::Normal,
+                indent: 8,
+            }],
+        }
+    }
+
+    #[test]
+    fn render_long_unbroken_token_in_narrow_column() {
+        let token: String = "ب".repeat(100) + &"x".repeat(100);
+        assert_renders(&doc(vec![narrow_text_section(token)]));
+    }
+
+    #[test]
+    fn row_at_line_cap_renders_after_a_header() {
+        let words = vec!["كلمة"; 2000].join(" ");
+        let mut s = narrow_text_section(words);
+        s.rows.insert(0, s.rows[0].clone());
+        let d = doc(vec![section("قبل", 40), s]);
+        assert_renders(&d);
+        for lang in [Lang::Ar, Lang::En] {
+            let pages = plan(&d, lang).unwrap();
+            for p in &pages {
+                for (i, b) in p.iter().enumerate() {
+                    if let Block::Row(1, _) = b {
+                        assert!(i > 0, "row starts a page without a header: {p:?}");
+                        assert!(matches!(p[i - 1], Block::TableHeader(1) | Block::Row(1, _)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn render_arabic_meta_date() {
+        let mut d = doc(vec![section("x", 1)]);
+        d.meta.push(("حتى تاريخ".into(), "2026-11-30".into()));
+        let pdf = render_pdf(&d, Lang::Ar).unwrap();
+        assert_eq!(page_count(&pdf), plan(&d, Lang::Ar).unwrap().len());
+    }
 }

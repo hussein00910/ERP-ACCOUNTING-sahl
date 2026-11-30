@@ -163,8 +163,102 @@ fn shape(text: &str, weight: Weight, rtl: bool) -> Run {
     }
 }
 
+/// Byte ranges of number tokens in `s`: an optional leading `-`/`+` (not
+/// right after an ASCII letter or digit), ASCII digits, and more digit
+/// groups joined by one of `, . / : -` (e.g. `2026-11-30`, `-1,234.50`,
+/// `12:30`, `05/01/2026`). Ascending and non-overlapping.
+fn number_tokens(s: &str) -> Vec<Range<usize>> {
+    let b = s.as_bytes();
+    let digits_end = |mut j: usize| {
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        j
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let mut j = i;
+        let signed = matches!(b[j], b'-' | b'+')
+            && b.get(j + 1).is_some_and(u8::is_ascii_digit)
+            && (j == 0 || !b[j - 1].is_ascii_alphanumeric());
+        if signed {
+            j += 1;
+        }
+        if !b[j].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        j = digits_end(j);
+        while j + 1 < b.len()
+            && matches!(b[j], b',' | b'.' | b'/' | b':' | b'-')
+            && b[j + 1].is_ascii_digit()
+        {
+            j = digits_end(j + 1);
+        }
+        out.push(i..j);
+        i = j;
+    }
+    out
+}
+
+/// A copy of `text` for bidi analysis where every token is one `0`, so the
+/// algorithm sees each number as a single unit that behaves like a number
+/// towards its neighbours. Also returns, for every byte offset of the copy
+/// (and its end), the matching offset in `text`.
+fn bidi_copy(text: &str, tokens: &[Range<usize>]) -> (String, Vec<usize>) {
+    let mut copy = String::with_capacity(text.len());
+    let mut orig_of = Vec::with_capacity(text.len() + 1);
+    let mut pos = 0;
+    for t in tokens {
+        copy.push_str(&text[pos..t.start]);
+        orig_of.extend(pos..t.start);
+        copy.push('0');
+        orig_of.push(t.start);
+        pos = t.end;
+    }
+    copy.push_str(&text[pos..]);
+    orig_of.extend(pos..text.len());
+    orig_of.push(text.len());
+    (copy, orig_of)
+}
+
+/// Shape `range` of `text` as one visual run. Number tokens are always
+/// shaped left to right; inside an RTL run the pieces go in reverse order.
+fn push_runs(
+    runs: &mut Vec<Run>,
+    text: &str,
+    range: Range<usize>,
+    rtl: bool,
+    tokens: &[Range<usize>],
+    weight: Weight,
+) {
+    if !rtl {
+        runs.push(shape(&text[range], weight, false));
+        return;
+    }
+    let mut pieces: Vec<(Range<usize>, bool)> = Vec::new();
+    let mut pos = range.start;
+    for t in tokens
+        .iter()
+        .filter(|t| t.start >= range.start && t.end <= range.end)
+    {
+        pieces.push((pos..t.start, true));
+        pieces.push((t.clone(), false));
+        pos = t.end;
+    }
+    pieces.push((pos..range.end, true));
+    for (r, piece_rtl) in pieces.into_iter().rev() {
+        if !r.is_empty() {
+            runs.push(shape(&text[r], weight, piece_rtl));
+        }
+    }
+}
+
 /// Lay out one line of (sanitized) text with the Unicode bidi algorithm at
-/// the given paragraph direction, shaping each directional run.
+/// the given paragraph direction, shaping each directional run. Number
+/// tokens (dates, amounts, times) are kept whole and shown left to right
+/// with their sign first, wherever they stand in the paragraph.
 pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: bool) -> Line {
     let text = sanitize(text);
     if text.is_empty() {
@@ -175,7 +269,9 @@ pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: 
     } else {
         Level::ltr()
     };
-    let info = BidiInfo::new(&text, Some(level));
+    let tokens = number_tokens(&text);
+    let (copy, orig_of) = bidi_copy(&text, &tokens);
+    let info = BidiInfo::new(&copy, Some(level));
     let mut runs = Vec::new();
     for para in &info.paragraphs {
         let (levels, visual) = info.visual_runs(para, para.range.clone());
@@ -184,7 +280,8 @@ pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: 
                 continue;
             }
             let rtl = levels[range.start].is_rtl();
-            runs.push(shape(&text[range], weight, rtl));
+            let orig = orig_of[range.start]..orig_of[range.end];
+            push_runs(&mut runs, &text, orig, rtl, &tokens, weight);
         }
     }
     Line::from_runs(runs, size)
@@ -451,6 +548,132 @@ mod tests {
         let l = layout_line("   ", Weight::Regular, 10.0, true);
         assert!(l.runs.is_empty());
         assert_eq!(l.width, 0.0);
+    }
+
+    // ---- number tokens inside RTL/LTR text ----
+
+    /// The run (visual order) whose text contains `needle`, if any.
+    fn run_with<'a>(line: &'a Line, needle: &str) -> Option<&'a Run> {
+        line.runs.iter().find(|r| r.text.contains(needle))
+    }
+
+    fn assert_ltr_token(text: &str, token: &str) {
+        let line = layout_line(text, Weight::Regular, 9.0, true);
+        let run = run_with(&line, token).unwrap_or_else(|| {
+            panic!(
+                "{text:?}: no run contains {token:?}: {:?}",
+                line.runs
+                    .iter()
+                    .map(|r| (&r.text, r.rtl))
+                    .collect::<Vec<_>>()
+            )
+        });
+        assert!(!run.rtl, "{text:?}: token run is RTL: {:?}", run.text);
+    }
+
+    #[test]
+    fn number_token_boundaries() {
+        let toks = |s: &str| -> Vec<String> {
+            number_tokens(s)
+                .into_iter()
+                .map(|r| s[r].to_string())
+                .collect()
+        };
+        assert_eq!(toks("2026-11-30"), ["2026-11-30"]);
+        assert_eq!(toks("رصيد -1,234.50."), ["-1,234.50"]);
+        assert_eq!(toks("INV-2026-0042"), ["2026-0042"]);
+        assert_eq!(toks("a 1- 2"), ["1", "2"]);
+        assert_eq!(toks("3-4"), ["3-4"]);
+        assert_eq!(toks("- 5 +x"), ["5"]);
+        assert!(toks("لا أرقام").is_empty());
+    }
+
+    #[test]
+    fn date_after_arabic_label_stays_one_ltr_run() {
+        assert_ltr_token("حتى تاريخ: 2026-11-30", "2026-11-30");
+        assert_ltr_token("فاتورة 2026-01-05", "2026-01-05");
+    }
+
+    #[test]
+    fn negative_amount_after_arabic_keeps_sign_first() {
+        let line = layout_line("مبلغ -1,234.50", Weight::Regular, 9.0, true);
+        let run = run_with(&line, "-1,234.50").expect("token run");
+        assert!(!run.rtl);
+        let at = run.text.find("-1,234.50").unwrap();
+        assert!(
+            run.text[..at].trim().is_empty(),
+            "sign must lead: {:?}",
+            run.text
+        );
+        // The LTR glyphs follow the text order, so the sign glyph comes first.
+        let first = run
+            .glyphs
+            .iter()
+            .find(|g| !run.text[g.range.clone()].trim().is_empty());
+        assert_eq!(run.text[first.unwrap().range.clone()].trim(), "-");
+    }
+
+    #[test]
+    fn other_number_shapes_are_tokens() {
+        for (text, tok) in [
+            ("الساعة 12:30 مساءً", "12:30"),
+            ("بتاريخ 05/01/2026 تم", "05/01/2026"),
+            ("الرصيد +1,000.00 ريال", "+1,000.00"),
+        ] {
+            assert_ltr_token(text, tok);
+        }
+    }
+
+    #[test]
+    fn override_cannot_reverse_digits() {
+        assert_ltr_token("مبلغ \u{202E}1234\u{202C}", "1234");
+    }
+
+    #[test]
+    fn number_between_arabic_words_in_ltr_paragraph_keeps_rtl_order() {
+        // "حساب 5 ميزان" in an LTR paragraph is one RTL phrase: visually
+        // ميزان on the left, then 5, then حساب on the right.
+        let line = layout_line("حساب 5 ميزان", Weight::Regular, 9.0, false);
+        let texts: Vec<&str> = line.runs.iter().map(|r| r.text.trim()).collect();
+        assert_eq!(texts, ["ميزان", "5", "حساب"], "{:?}", line.runs);
+    }
+
+    #[test]
+    fn token_runs_carry_no_extra_characters() {
+        let text = "حتى تاريخ: 2026-11-30 مبلغ -1,234.50";
+        let line = layout_line(text, Weight::Regular, 9.0, true);
+        let mut chars: Vec<char> = line.runs.iter().flat_map(|r| r.text.chars()).collect();
+        let mut expect: Vec<char> = sanitize(text).chars().collect();
+        chars.sort_unstable();
+        expect.sort_unstable();
+        assert_eq!(chars, expect);
+        for run in &line.runs {
+            for g in &run.glyphs {
+                assert!(g.range.end <= run.text.len());
+                assert!(run.text.is_char_boundary(g.range.start));
+                assert!(run.text.is_char_boundary(g.range.end));
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_never_splits_a_fitting_token() {
+        let tokens = ["2026-11-30", "-1,234.50", "05/01/2026", "12:30"];
+        let mut memo = String::new();
+        for i in 0..40 {
+            memo.push_str(&format!("قيد رقم {} بمبلغ ", tokens[i % tokens.len()]));
+        }
+        let lines = wrap(&memo, Weight::Regular, 9.0, 90.0, true, usize::MAX);
+        assert!(lines.len() > 5);
+        let mut found = 0;
+        for line in &lines {
+            for run in &line.runs {
+                for t in tokens {
+                    found += run.text.matches(t).count();
+                }
+            }
+        }
+        assert_eq!(found, 40, "a token was split across runs or lines");
     }
 
     // ---- layout_ltr ----
