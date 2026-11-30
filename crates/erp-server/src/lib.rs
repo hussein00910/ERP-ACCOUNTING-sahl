@@ -1,0 +1,9 @@
+//! ERP HTTP API server library. `main.rs` is a thin binary around [`router`].
+
+pub mod app;
+pub mod error;
+pub mod state;
+
+pub use app::router;
+pub use error::ApiError;
+pub use state::AppState;
