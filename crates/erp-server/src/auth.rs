@@ -150,8 +150,8 @@ async fn deny(pool: &PgPool, reason: &str) -> Result<AuthUser, ApiError> {
 /// Runs `work` on the blocking pool while holding one slot of `limit`. The
 /// permit moves into the blocking closure, so the slot is freed only when the
 /// work itself ends: a caller that is dropped (client disconnect) cannot
-/// release it early and let Argon2 jobs pile up.
-async fn run_limited<T: Send + 'static>(
+/// release it early and let Argon2 jobs (or report renders) pile up.
+pub(crate) async fn run_limited<T: Send + 'static>(
     limit: &'static Semaphore,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ApiError> {

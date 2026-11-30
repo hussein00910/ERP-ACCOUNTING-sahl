@@ -47,6 +47,7 @@ async fn login_ok_returns_token(pool: PgPool) {
         "accounts.write",
         "journal.post",
         "journal.reverse",
+        "reports.export",
         "reports.read",
         "users.manage",
     ]
@@ -234,9 +235,14 @@ async fn accountant_lacks_accounts_write(pool: PgPool) {
             .map(|p| p.as_str().unwrap().to_string())
             .collect(),
     };
-    let expected: HashSet<String> = ["journal.post", "journal.reverse", "reports.read"]
-        .map(String::from)
-        .into();
+    let expected: HashSet<String> = [
+        "journal.post",
+        "journal.reverse",
+        "reports.export",
+        "reports.read",
+    ]
+    .map(String::from)
+    .into();
     assert_eq!(user.permissions, expected);
 
     assert!(matches!(
@@ -337,7 +343,9 @@ async fn bootstrap_admin_creates_first_admin_once(pool: PgPool) {
     let app = router(AppState { pool: pool.clone() });
     let token = login_token(&app, "admin", "first-admin-pass").await;
     let (_, body) = send(&app, me_request(Some(&token))).await;
-    assert_eq!(body["permissions"].as_array().unwrap().len(), 5);
+    // accounts.write, journal.post, journal.reverse, reports.export,
+    // reports.read, users.manage.
+    assert_eq!(body["permissions"].as_array().unwrap().len(), 6);
     let (status, _) = send(&app, login_request("admin", "other")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

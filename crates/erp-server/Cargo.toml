@@ -12,6 +12,7 @@ workspace = true
 argon2 = "0.6.0"
 axum = "0.8.9"
 erp-core = { path = "../erp-core" }
+erp-export = { path = "../erp-export" }
 getrandom = "0.4.3"
 hex = "0.4.3"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -23,6 +24,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
+calamine = "0.39.0"
 http-body-util = "0.1.5"
 tower = { version = "0.5.3", features = ["util"] }
 tokio = { version = "1.54.1", features = ["time"] }

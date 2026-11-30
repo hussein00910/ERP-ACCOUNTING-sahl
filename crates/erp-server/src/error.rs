@@ -97,6 +97,9 @@ fn unprocessable_message(code: &str) -> &'static str {
         "too_many_rows" => {
             "عدد أسطر التقرير في هذه الفترة يتجاوز 20000 سطر: ضيّق نطاق التواريخ أو الحسابات"
         }
+        // Report export (reports/export.rs).
+        "invalid_format" => "صيغة التصدير غير مدعومة (json أو pdf أو xlsx)",
+        "invalid_lang" => "اللغة غير مدعومة (ar أو en)",
         // Vouchers (vouchers.rs).
         "zero_amount" => "المبلغ لا يمكن أن يكون صفرًا: يجب أن يكون أكبر من صفر",
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
@@ -179,6 +182,8 @@ mod tests {
             "invalid_source",
             "invalid_reversal_date",
             "date_out_of_range",
+            "invalid_format",
+            "invalid_lang",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

@@ -12,10 +12,13 @@
 //!
 //! Reversed entries stay in the books: the original and its reversal are
 //! both reported, and they net to zero together.
+//!
+//! The trial balance and the account statement can also be downloaded as a
+//! PDF or Excel file (`format`, `lang`); see [`export`] for the rules.
 
 use axum::{
-    Json,
     extract::{Query, State, rejection::QueryRejection},
+    response::Response,
 };
 use erp_core::{Date, Money, Side};
 use serde::Deserialize;
@@ -30,8 +33,11 @@ use crate::{
     state::AppState,
 };
 
+mod export;
 mod financial;
 mod ledger;
+
+use export::{Report, parse_export};
 
 pub use financial::{balance_sheet, income_statement};
 pub use ledger::general_ledger;
@@ -143,6 +149,10 @@ pub struct TrialBalanceQuery {
     branch_id: Option<String>,
     /// `YYYY-MM-DD`: only entries dated on or before it count.
     as_of: Option<String>,
+    /// `json` (default), `pdf` or `xlsx`.
+    format: Option<String>,
+    /// `ar` (default) or `en`; only used for files.
+    lang: Option<String>,
 }
 
 /// `GET /reports/trial-balance?branch_id=&as_of=`: the net balance of every
@@ -154,9 +164,11 @@ pub async fn trial_balance(
     State(state): State<AppState>,
     // Extracted as a Result so the permission check runs first.
     query: Result<Query<TrialBalanceQuery>, QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     user.authorize(&state.pool, READ_PERMISSION).await?;
     let Query(query) = query.map_err(|r| query_rejected(&r))?;
+    let export = parse_export(query.format.as_deref(), query.lang.as_deref())?;
+    export.authorize(&state.pool, &user).await?;
     let as_of: Option<Date> = query.as_of.as_deref().map(parse_date).transpose()?;
     let branch = parse_branch_id(query.branch_id.as_deref())?;
 
@@ -196,14 +208,15 @@ pub async fn trial_balance(
             "credit": credit.to_string(),
         }));
     }
-    Ok(Json(json!({
+    let value = json!({
         "as_of": as_of.map(|d| d.to_string()),
         "branch_id": branch,
         "rows": out,
         "total_debit": total_debit.to_string(),
         "total_credit": total_credit.to_string(),
         "balanced": total_debit == total_credit,
-    })))
+    });
+    export::respond(&state, &user, export, Report::TrialBalance, value).await
 }
 
 /// The lines of one account as statement rows, with their totals.
@@ -273,6 +286,10 @@ pub struct StatementQuery {
     /// `YYYY-MM-DD`, last day of the window (inclusive).
     to: Option<String>,
     branch_id: Option<String>,
+    /// `json` (default), `pdf` or `xlsx`.
+    format: Option<String>,
+    /// `ar` (default) or `en`; only used for files.
+    lang: Option<String>,
 }
 
 /// A required date parameter: absent or malformed is `invalid_date`.
@@ -297,9 +314,11 @@ pub async fn account_statement(
     user: AuthUser,
     State(state): State<AppState>,
     query: Result<Query<StatementQuery>, QueryRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     user.authorize(&state.pool, READ_PERMISSION).await?;
     let Query(query) = query.map_err(|r| query_rejected(&r))?;
+    let export = parse_export(query.format.as_deref(), query.lang.as_deref())?;
+    export.authorize(&state.pool, &user).await?;
 
     let code = parse_code(
         query
@@ -377,7 +396,7 @@ pub async fn account_statement(
 
     let body = statement_rows(normal_side, opening, lines)?;
 
-    Ok(Json(json!({
+    let value = json!({
         "account": {
             "id": account_id,
             "code": code,
@@ -393,5 +412,6 @@ pub async fn account_statement(
         "total_debit": body.total_debit.to_string(),
         "total_credit": body.total_credit.to_string(),
         "closing_balance": body.closing.to_string(),
-    })))
+    });
+    export::respond(&state, &user, export, Report::AccountStatement, value).await
 }
