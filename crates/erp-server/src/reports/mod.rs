@@ -1,4 +1,5 @@
-//! Read-only reports: trial balance and account statement.
+//! Read-only reports: trial balance, account statement and general ledger.
+//! Later reports follow the same rules.
 //!
 //! Every report requires `reports.read`, checked with [`AuthUser::authorize`] before
 //! any query parameter is looked at (so a missing permission is a 403 even
@@ -20,6 +21,10 @@ use erp_core::{Date, Money, Side};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
+
+mod ledger;
+
+pub use ledger::general_ledger;
 
 use crate::{
     accounts::parse_kind,
