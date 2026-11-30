@@ -993,7 +993,8 @@ async fn insert_huge_entries(pool: &PgPool) {
     let mut tx = pool.begin().await.unwrap();
     for date in ["2026-11-05", "2026-11-06"] {
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO journal_entries (entry_date, branch_id) VALUES ($1::date, 1) RETURNING id",
+            "INSERT INTO journal_entries (entry_date, branch_id, created_by)
+             VALUES ($1::date, 1, (SELECT id FROM users LIMIT 1)) RETURNING id",
         )
         .bind(date)
         .fetch_one(&mut *tx)

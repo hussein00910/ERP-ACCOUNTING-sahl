@@ -90,6 +90,10 @@ fn unprocessable_message(code: &str) -> &'static str {
         // `unknown_branch`, `invalid_date`, `invalid_code` and
         // `amount_overflow` above are shared with it.
         "invalid_range" => "نطاق التواريخ غير صالح: يجب ألا يكون تاريخ البداية بعد تاريخ النهاية",
+        "invalid_reversal_date" => "تاريخ القيد العكسي لا يمكن أن يسبق تاريخ القيد الأصلي",
+        "date_out_of_range" => {
+            "التاريخ خارج النطاق المسموح للترحيل: يجب أن يقع بين 2000-01-01 و2100-12-31"
+        }
         // Vouchers (vouchers.rs).
         "zero_amount" => "المبلغ لا يمكن أن يكون صفرًا: يجب أن يكون أكبر من صفر",
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
@@ -169,6 +173,8 @@ mod tests {
             "same_account",
             "invalid_range",
             "invalid_source",
+            "invalid_reversal_date",
+            "date_out_of_range",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

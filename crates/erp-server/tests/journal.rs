@@ -969,3 +969,81 @@ async fn reversal_still_works_after_its_branch_is_closed(pool: PgPool) {
             .unwrap();
     assert_eq!(reversal_branch, branch);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn reversal_date_must_not_precede_the_original(pool: PgPool) {
+    let s = setup(&pool).await;
+    let original = post_sale(&s).await; // dated 2026-11-30
+    let audited = count_audit(&pool, "journal.reverse").await;
+
+    let (status, body) = reverse(&s, original, &json!({ "date": "2026-11-29" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "invalid_reversal_date");
+    assert!(!body["message_ar"].as_str().unwrap().is_empty());
+    assert_eq!(count(&pool, "journal_entries").await, 1);
+    assert_eq!(count(&pool, "journal_lines").await, 3);
+    assert_eq!(count_audit(&pool, "journal.reverse").await, audited);
+
+    // The same day is fine...
+    let (status, body) = reverse(&s, original, &json!({ "date": "2026-11-30" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // ...and so is a later one.
+    let second = post_sale(&s).await;
+    let (status, body) = reverse(&s, second, &json!({ "date": "2027-01-15" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn posting_dates_are_limited_to_2000_through_2100(pool: PgPool) {
+    let s = setup(&pool).await;
+    for bad in ["0026-11-30", "1999-12-31", "2101-01-01", "9999-12-31"] {
+        let mut body = sale_body();
+        body["date"] = json!(bad);
+        assert_rejected(&pool, post_journal(&s, &body).await, "date_out_of_range").await;
+    }
+    // A malformed date keeps its own code.
+    let mut body = sale_body();
+    body["date"] = json!("2026-02-30");
+    assert_rejected(&pool, post_journal(&s, &body).await, "invalid_date").await;
+
+    for good in ["2000-01-01", "2100-12-31"] {
+        let mut body = sale_body();
+        body["date"] = json!(good);
+        let (status, response) = post_journal(&s, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{good}: {response}");
+    }
+
+    // A reversal's own date is held to the same window.
+    let original = post_sale(&s).await;
+    let before = count(&pool, "journal_entries").await;
+    let (status, body) = reverse(&s, original, &json!({ "date": "2101-01-01" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "date_out_of_range");
+    assert_eq!(count(&pool, "journal_entries").await, before);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn unknown_fields_are_rejected_on_journal(pool: PgPool) {
+    let s = setup(&pool).await;
+    let mut top = sale_body();
+    top["memoo"] = json!("typo");
+    assert_rejected(&pool, post_journal(&s, &top).await, "invalid_body").await;
+
+    let mut line = sale_body();
+    line["lines"][0]["debitt"] = json!("1.00");
+    assert_rejected(&pool, post_journal(&s, &line).await, "invalid_body").await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn created_by_is_not_nullable(pool: PgPool) {
+    let err =
+        sqlx::query("INSERT INTO journal_entries (entry_date, branch_id) VALUES ('2026-11-30', 1)")
+            .execute(&pool)
+            .await
+            .unwrap_err();
+    assert_eq!(
+        err.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("23502"),
+        "{err}"
+    );
+}

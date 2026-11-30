@@ -21,7 +21,7 @@ use crate::{
     error::ApiError,
     journal::{
         PAYMENT_VOUCHER_SOURCE_TYPE, RECEIPT_VOUCHER_SOURCE_TYPE, clean_memo, journal_error,
-        parse_amount, parse_code, parse_date, post_entry, resolve_branch,
+        parse_amount, parse_code, parse_posting_date, post_entry, resolve_branch,
     },
     json::ApiJson,
     state::AppState,
@@ -94,7 +94,7 @@ async fn post_voucher(
     user.authorize(&state.pool, "journal.post").await?;
     let ApiJson(req) = body?;
 
-    let date = parse_date(&req.date)?;
+    let date = parse_posting_date(&req.date)?;
     let amount = parse_amount(Some(&req.amount))?;
     if amount.is_zero() {
         return Err(ApiError::Unprocessable("zero_amount"));

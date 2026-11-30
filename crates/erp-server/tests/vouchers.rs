@@ -544,9 +544,10 @@ async fn voucher_numbers_cannot_repeat(pool: PgPool) {
     // The backstop index: a second entry with the same (voucher type, number)
     // is refused by the database even if the sequence were bypassed.
     let dup = sqlx::query(
-        "INSERT INTO journal_entries (entry_date, branch_id, source_type, source_id)
-         VALUES ('2026-11-30', 1, 'receipt_voucher', 1)",
+        "INSERT INTO journal_entries (entry_date, branch_id, source_type, source_id, created_by)
+         VALUES ('2026-11-30', 1, 'receipt_voucher', 1, $1)",
     )
+    .bind(s.user_id)
     .execute(&pool)
     .await
     .unwrap_err();
@@ -559,9 +560,10 @@ async fn voucher_numbers_cannot_repeat(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     for _ in 0..2 {
         sqlx::query(
-            "INSERT INTO journal_entries (entry_date, branch_id, source_type, source_id)
-             VALUES ('2026-11-30', 1, 'manual', 1)",
+            "INSERT INTO journal_entries (entry_date, branch_id, source_type, source_id, created_by)
+             VALUES ('2026-11-30', 1, 'manual', 1, $1)",
         )
+        .bind(s.user_id)
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -702,4 +704,28 @@ async fn unauthenticated_401(pool: PgPool) {
     }
     assert_eq!(entry_count(&pool).await, 0);
     assert_eq!(last_nos(&pool).await, (0, 0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn voucher_dates_are_limited_to_2000_through_2100(pool: PgPool) {
+    let s = setup(&pool).await;
+    for kind in ["receipt", "payment"] {
+        for bad in ["0026-11-30", "2101-01-01"] {
+            let mut body = voucher_body();
+            body["date"] = json!(bad);
+            assert_rejected(
+                &pool,
+                post_voucher(&s, kind, &body).await,
+                "date_out_of_range",
+            )
+            .await;
+        }
+    }
+    for (n, good) in ["2000-01-01", "2100-12-31"].into_iter().enumerate() {
+        let mut body = voucher_body();
+        body["date"] = json!(good);
+        let (status, response) = post_voucher(&s, "receipt", &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{good}: {response}");
+        assert_eq!(response["voucher_no"], n as i64 + 1);
+    }
 }

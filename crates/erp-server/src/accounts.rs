@@ -162,6 +162,7 @@ pub async fn list(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateAccount {
     code: String,
     name_ar: String,

@@ -398,3 +398,17 @@ async fn load_chart_loads_all_accounts_parents_first(pool: PgPool) {
     assert!(leaf.postable);
     assert!(!chart.get("1000").unwrap().postable);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn unknown_fields_are_rejected_on_accounts(pool: PgPool) {
+    let s = setup(&pool).await;
+    let (status, body) = post_account(
+        &s,
+        json!({ "code": "1000", "name_ar": "الأصول", "kind": "asset", "postible": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "invalid_body");
+    assert_eq!(account_count(&pool).await, 0);
+    assert_eq!(count_audit(&pool, "accounts.create").await, 0);
+}

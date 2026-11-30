@@ -120,6 +120,21 @@ pub(crate) fn parse_date(s: &str) -> Result<Date, ApiError> {
     Date::new(year, month, day).map_err(|_| invalid)
 }
 
+/// Posting dates must fall in this window (inclusive years): it keeps typos
+/// such as `0026-11-30` out of the books. Reports are not limited by it.
+const POSTING_YEARS: std::ops::RangeInclusive<i32> = 2000..=2100;
+
+/// Like [`parse_date`], for a date an entry is posted with: a valid date
+/// outside 2000-01-01..=2100-12-31 is `date_out_of_range`.
+pub(crate) fn parse_posting_date(s: &str) -> Result<Date, ApiError> {
+    let date = parse_date(s)?;
+    if POSTING_YEARS.contains(&date.year()) {
+        Ok(date)
+    } else {
+        Err(ApiError::Unprocessable("date_out_of_range"))
+    }
+}
+
 /// Parses an optional amount string. Absent means zero; anything
 /// `Money::parse` rejects (empty, malformed, more than 2 decimals, out of
 /// range) or a negative amount is `invalid_amount`.
@@ -308,6 +323,7 @@ pub async fn post_entry(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LineIn {
     account: String,
     /// Amount as a decimal string, e.g. `"1150.00"`.
@@ -317,6 +333,7 @@ pub struct LineIn {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PostJournal {
     /// `YYYY-MM-DD`.
     date: String,
@@ -379,7 +396,7 @@ pub async fn post(
     user.authorize(&state.pool, "journal.post").await?;
     let ApiJson(req) = body?;
 
-    let date = parse_date(&req.date)?;
+    let date = parse_posting_date(&req.date)?;
     let memo = clean_memo(req.memo)?.unwrap_or_default();
     if req.lines.len() > MAX_LINES {
         return Err(ApiError::Unprocessable("too_many_lines"));
@@ -412,8 +429,9 @@ pub struct ReverseJournal {
 }
 
 /// `POST /journal/{id}/reverse`: posts the reversal of entry `id`, every line
-/// with debit and credit swapped, in the original's branch. Requires
-/// `journal.reverse`.
+/// with debit and credit swapped, in the original's branch, dated `date`
+/// (required; not before the original's date and within the posting window).
+/// Requires `journal.reverse`.
 pub async fn reverse(
     user: AuthUser,
     State(state): State<AppState>,
@@ -424,17 +442,19 @@ pub async fn reverse(
     // A non-numeric id cannot name an entry.
     let Path(original) = path.map_err(|_| ApiError::NotFound)?;
     let ApiJson(req) = body?;
-    let date = parse_date(&req.date)?;
+    let date = parse_posting_date(&req.date)?;
     let memo = clean_memo(req.memo)?.unwrap_or_default();
 
     let mut tx = state.pool.begin().await?;
 
-    let (branch, reverses): (i64, Option<i64>) =
-        sqlx::query_as("SELECT branch_id, reverses_entry_id FROM journal_entries WHERE id = $1")
-            .bind(original)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(ApiError::NotFound)?;
+    let (branch, reverses, original_date): (i64, Option<i64>, String) = sqlx::query_as(
+        "SELECT branch_id, reverses_entry_id, to_char(entry_date, 'YYYY-MM-DD')
+         FROM journal_entries WHERE id = $1",
+    )
+    .bind(original)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
     if reverses.is_some() {
         return Err(ApiError::Conflict("cannot_reverse_reversal"));
     }
@@ -448,6 +468,10 @@ pub async fn reverse(
     .await?;
     if already {
         return Err(ApiError::Conflict("already_reversed"));
+    }
+    // A reversal cannot be dated before the entry it cancels.
+    if date < parse_date(&original_date).map_err(|_| ApiError::Internal)? {
+        return Err(ApiError::Unprocessable("invalid_reversal_date"));
     }
 
     let rows: Vec<(String, i64, i64, Option<String>)> = sqlx::query_as(
@@ -601,22 +625,33 @@ mod tests {
     async fn only_the_reversal_unique_violation_maps_to_409(pool: sqlx::PgPool) {
         let mut tx = pool.begin().await.unwrap();
         // Unbalanced rows are fine here: the transaction is never committed.
-        let original: i64 = sqlx::query_scalar(
-            "INSERT INTO journal_entries (entry_date, branch_id) VALUES ('2026-11-30', 1)
-             RETURNING id",
+        let user: i64 = sqlx::query_scalar(
+            "INSERT INTO users (username, password_hash, role_id)
+             SELECT 'u', 'x', id FROM roles WHERE name = 'admin' RETURNING id",
         )
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-        let reversal = "INSERT INTO journal_entries (entry_date, branch_id, reverses_entry_id)
-                        VALUES ('2026-11-30', 1, $1)";
+        let original: i64 = sqlx::query_scalar(
+            "INSERT INTO journal_entries (entry_date, branch_id, created_by)
+             VALUES ('2026-11-30', 1, $1) RETURNING id",
+        )
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let reversal = "INSERT INTO journal_entries
+                            (entry_date, branch_id, reverses_entry_id, created_by)
+                        VALUES ('2026-11-30', 1, $1, $2)";
         sqlx::query(reversal)
             .bind(original)
+            .bind(user)
             .execute(&mut *tx)
             .await
             .unwrap();
         let err = sqlx::query(reversal)
             .bind(original)
+            .bind(user)
             .execute(&mut *tx)
             .await
             .unwrap_err();
