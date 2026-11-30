@@ -1,4 +1,4 @@
-//! Read-only reports: trial balance, account statement and general ledger.
+//! Read-only reports: trial balance, account statement, general ledger and income statement.
 //! Later reports follow the same rules.
 //!
 //! Every report requires `reports.read`, checked with [`AuthUser::authorize`] before
@@ -22,8 +22,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
+mod financial;
 mod ledger;
 
+pub use financial::income_statement;
 pub use ledger::general_ledger;
 
 use crate::{

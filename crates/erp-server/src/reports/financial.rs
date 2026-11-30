@@ -1,0 +1,175 @@
+//! Financial statements built from the chart hierarchy: the income statement.
+
+use std::collections::BTreeMap;
+
+use axum::{
+    Json,
+    extract::{Query, State, rejection::QueryRejection},
+};
+use erp_core::{AccountKind, Date, Money, RolledAccount, Side, rollup};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+
+use super::{
+    OVERFLOW, READ_PERMISSION, ensure_branch_exists, parse_branch_id, parse_halalas,
+    query_rejected, read_tx, required_date,
+};
+use crate::{
+    accounts::{load_chart_from, parse_kind},
+    auth::AuthUser,
+    error::ApiError,
+    state::AppState,
+};
+
+/// One account's net (debit minus credit) over the lines that were read.
+#[derive(sqlx::FromRow)]
+struct NetRow {
+    code: String,
+    kind: String,
+    /// `SUM(debit - credit)` as the database's integral `NUMERIC` text.
+    net: String,
+}
+
+/// The balance of every account of the given `kinds` that has journal lines
+/// dated within `from..=to` (either bound may be left open) and, if given,
+/// belonging to `branch`, keyed by account code and measured on the
+/// account's normal side: debit minus credit for assets and expenses, credit
+/// minus debit for liabilities, equity and revenue. An account whose lines
+/// net to zero is listed with zero; one without lines is absent.
+///
+/// The sums are made by the database (so gross amounts beyond `i64` that net
+/// out are fine) and everything that does not fit `i64` halalas, including
+/// the negation of a credit-normal balance (`i64::MIN` has no negative), is a
+/// 422 `amount_overflow`.
+///
+/// Meant to run on the same snapshot transaction as the chart it is rolled up
+/// with.
+pub(super) async fn natural_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    kinds: &[&str],
+    from: Option<Date>,
+    to: Option<Date>,
+    branch: Option<i64>,
+) -> Result<BTreeMap<String, Money>, ApiError> {
+    let rows: Vec<NetRow> = sqlx::query_as(
+        "SELECT a.code, a.kind, SUM(l.debit_halalas - l.credit_halalas)::text AS net
+         FROM journal_lines l
+         JOIN journal_entries e ON e.id = l.entry_id
+         JOIN accounts a ON a.id = l.account_id
+         WHERE a.kind = ANY($1)
+           AND ($2::date IS NULL OR e.entry_date >= $2::date)
+           AND ($3::date IS NULL OR e.entry_date <= $3::date)
+           AND ($4::bigint IS NULL OR e.branch_id = $4)
+         GROUP BY a.id, a.code, a.kind",
+    )
+    .bind(kinds)
+    .bind(from.map(|d| d.to_string()))
+    .bind(to.map(|d| d.to_string()))
+    .bind(branch)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut balances = BTreeMap::new();
+    for row in rows {
+        let side = parse_kind(&row.kind)
+            .map(AccountKind::normal_side)
+            .ok_or_else(|| {
+                tracing::error!(account = %row.code, kind = row.kind, "stored account has an unknown kind");
+                ApiError::Internal
+            })?;
+        let net = parse_halalas(&row.net)?;
+        let balance = match side {
+            Side::Debit => net,
+            Side::Credit => net.checked_neg().ok_or(OVERFLOW)?,
+        };
+        balances.insert(row.code, balance);
+    }
+    Ok(balances)
+}
+
+#[derive(Deserialize)]
+pub struct IncomeStatementQuery {
+    /// `YYYY-MM-DD`, first day of the period (inclusive).
+    from: Option<String>,
+    /// `YYYY-MM-DD`, last day of the period (inclusive).
+    to: Option<String>,
+    branch_id: Option<String>,
+}
+
+/// The rows of one kind out of a roll-up, and their total: the sum of the
+/// root accounts, each of which already includes its descendants.
+fn section(rolled: &[RolledAccount], kind: AccountKind) -> Result<(Vec<Value>, Money), ApiError> {
+    let mut rows = Vec::new();
+    let mut total = Money::ZERO;
+    for account in rolled.iter().filter(|a| a.kind == kind) {
+        if account.depth == 0 {
+            total = total.checked_add(account.amount).ok_or(OVERFLOW)?;
+        }
+        rows.push(json!({
+            "code": account.code,
+            "name_ar": account.name_ar,
+            "depth": account.depth,
+            "postable": account.postable,
+            "amount": account.amount.to_string(),
+        }));
+    }
+    Ok((rows, total))
+}
+
+/// `GET /reports/income-statement?from=&to=&branch_id=`: revenue and expenses
+/// of the entries dated within `from..=to` (both required, inclusive),
+/// rolled up the chart hierarchy. Every revenue and every expense account is
+/// listed, depth-first in code order, at zero if it has no lines; a group's
+/// amount includes its descendants and each section's `total` is the sum of
+/// its top-level accounts. Amounts are on the account's normal side, so a
+/// reversed sale leaves negative revenue in a period that only holds the
+/// reversal. `net_income` is revenue minus expenses, negative for a loss.
+///
+/// Reversed entries stay in the books: an entry and its reversal both count.
+/// The chart and the sums are read on one snapshot, so they always agree. Any
+/// amount that does not fit `i64` halalas is a 422 `amount_overflow`.
+pub async fn income_statement(
+    user: AuthUser,
+    State(state): State<AppState>,
+    query: Result<Query<IncomeStatementQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    user.authorize(&state.pool, READ_PERMISSION).await?;
+    let Query(query) = query.map_err(|r| query_rejected(&r))?;
+
+    let from = required_date(query.from.as_deref())?;
+    let to = required_date(query.to.as_deref())?;
+    if from > to {
+        return Err(ApiError::Unprocessable("invalid_range"));
+    }
+    let branch = parse_branch_id(query.branch_id.as_deref())?;
+
+    let mut tx = read_tx(&state.pool).await?;
+    ensure_branch_exists(&mut tx, branch).await?;
+    let chart = load_chart_from(&mut *tx).await?;
+    let balances = natural_balances(
+        &mut tx,
+        &["revenue", "expense"],
+        Some(from),
+        Some(to),
+        branch,
+    )
+    .await?;
+    tx.commit().await?;
+
+    // Kinds never mix inside a subtree, so the roll-up of the whole chart
+    // restricted to one kind is that kind's own hierarchy.
+    let rolled = rollup(&chart, &balances).ok_or(OVERFLOW)?;
+    let (revenue_rows, revenue_total) = section(&rolled, AccountKind::Revenue)?;
+    let (expense_rows, expense_total) = section(&rolled, AccountKind::Expense)?;
+    let net_income = revenue_total.checked_sub(expense_total).ok_or(OVERFLOW)?;
+
+    Ok(Json(json!({
+        "from": from.to_string(),
+        "to": to.to_string(),
+        "branch_id": branch,
+        "revenue": { "rows": revenue_rows, "total": revenue_total.to_string() },
+        "expenses": { "rows": expense_rows, "total": expense_total.to_string() },
+        "net_income": net_income.to_string(),
+    })))
+}
