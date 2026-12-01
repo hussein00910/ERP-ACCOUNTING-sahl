@@ -152,3 +152,77 @@ async fn restore_into_a_non_empty_database_is_refused_and_changes_nothing(pool: 
     assert_eq!(count(&pool, "role_permissions").await, permissions);
     assert_eq!(user_relations(&pool).await, relations);
 }
+
+/// A blank database that gets one extra statement; `ensure_empty` must refuse it.
+async fn assert_refused_after(pool: &PgPool, label: &str, setup: &str) {
+    let source = current_database(pool).await;
+    let tail = &source[source.len().saturating_sub(30)..];
+    let name = format!("blank_{}_{}", label, tail);
+    sqlx::query(AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+        .execute(pool)
+        .await
+        .unwrap();
+    let tools = PgTools::default();
+    let conn = conn_for(&name);
+    tools
+        .ensure_empty(&conn)
+        .await
+        .unwrap_or_else(|e| panic!("a fresh database must pass ({label}): {e}"));
+
+    let target = pool_for(&name).await;
+    sqlx::raw_sql(AssertSqlSafe(setup.to_string()))
+        .execute(&target)
+        .await
+        .unwrap();
+    target.close().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dump = dir.path().join("erp.dump");
+    tools
+        .dump(&conn_for(&source), &dump, TIMEOUT)
+        .await
+        .unwrap();
+    let refused = matches!(
+        tools.ensure_empty(&conn).await,
+        Err(BackupError::TargetNotEmpty)
+    );
+    let restore_refused = matches!(
+        tools.restore_into_empty(&conn, &dump, TIMEOUT).await,
+        Err(BackupError::TargetNotEmpty)
+    );
+    drop_database(pool, &name).await;
+    assert!(refused, "{label}: ensure_empty must refuse");
+    assert!(restore_refused, "{label}: restore must be refused");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn databases_with_any_non_system_object_are_not_empty(pool: PgPool) {
+    for (label, setup) in [
+        (
+            "func",
+            "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+        ),
+        ("enum", "CREATE TYPE public.mood AS ENUM ('a', 'b')"),
+        (
+            "domain",
+            "CREATE DOMAIN public.posint AS int CHECK (VALUE > 0)",
+        ),
+        ("comp", "CREATE TYPE public.pair AS (a int, b int)"),
+        ("schema", "CREATE SCHEMA extra"),
+        ("seq", "CREATE SEQUENCE public.s"),
+        // Extension-owned objects (functions, types) in a non-system schema.
+        ("ext", "CREATE EXTENSION hstore"),
+        (
+            "extsch",
+            "CREATE SCHEMA x; CREATE EXTENSION citext SCHEMA x",
+        ),
+    ] {
+        assert_refused_after(&pool, label, setup).await;
+    }
+}

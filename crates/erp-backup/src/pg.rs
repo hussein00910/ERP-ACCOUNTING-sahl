@@ -118,7 +118,8 @@ fn with_placeholder_host(url: &str) -> (Cow<'_, str>, bool) {
 impl PgConn {
     /// Parses `postgres://user[:password]@[host][:port]/database[?sslmode=…]`.
     /// User, password and database are percent-decoded. Query parameters other
-    /// than `sslmode` are ignored. Errors never contain the password.
+    /// than `sslmode` and `application_name` (ignored) are rejected. Errors
+    /// never contain the password or any parameter value.
     pub fn from_url(url: &str) -> Result<PgConn> {
         // The `url` crate refuses an empty host next to credentials, but
         // `postgres://user@/db` (the default socket) is valid for PostgreSQL.
@@ -154,10 +155,21 @@ impl PgConn {
             return Err(config("database URL has no database name"));
         }
 
-        let sslmode = parsed
-            .query_pairs()
-            .find(|(key, _)| key == "sslmode")
-            .map(|(_, value)| value.into_owned());
+        // Anything else (`host`, `port`, `dbname`, …) would silently change
+        // where the connection goes, so it is refused; only the key is named.
+        let mut sslmode = None;
+        for (key, value) in parsed.query_pairs() {
+            match key.as_ref() {
+                "sslmode" => sslmode = sslmode.or_else(|| Some(value.into_owned())),
+                "application_name" => {}
+                other => {
+                    return Err(config(format!(
+                        "database URL parameter `{other}` is not supported \
+                         (only sslmode and application_name)"
+                    )));
+                }
+            }
+        }
         if let Some(mode) = &sslmode
             && !SSL_MODES.contains(&mode.as_str())
         {
@@ -399,15 +411,26 @@ impl PgTools {
     }
 
     /// Fails with [`BackupError::TargetNotEmpty`] unless the database has no
-    /// relations (tables, partitioned tables, views, materialised views,
-    /// sequences, foreign tables) outside the system schemas.
+    /// objects (relations, functions, types, extra schemas) outside the system
+    /// schemas `pg_catalog`, `information_schema`, `pg_toast*` and `pg_temp_*`.
+    /// A fresh database, whose `public` schema is empty, passes.
     pub async fn ensure_empty(&self, conn: &PgConn) -> Result<()> {
-        const SQL: &str = "SELECT count(*) FROM pg_class c \
-            JOIN pg_namespace n ON n.oid = c.relnamespace \
-            WHERE c.relkind IN ('r','p','v','m','S','f') \
-            AND n.nspname NOT IN ('pg_catalog','information_schema') \
-            AND n.nspname NOT LIKE 'pg\\_toast%' \
-            AND n.nspname NOT LIKE 'pg\\_temp\\_%'";
+        // Counts every object in a non-system schema: relations (including
+        // standalone composite types), functions/procedures (this includes
+        // extension-owned ones), types without a relation (enums, domains,
+        // base and range types; array types follow their element type and are
+        // skipped), and user schemas other than the default `public`.
+        const SQL: &str = "WITH ns AS (SELECT oid, nspname FROM pg_namespace \
+            WHERE nspname NOT IN ('pg_catalog','information_schema') \
+            AND nspname NOT LIKE 'pg\\_toast%' \
+            AND nspname NOT LIKE 'pg\\_temp\\_%') \
+            SELECT \
+            (SELECT count(*) FROM pg_class c JOIN ns ON ns.oid = c.relnamespace \
+              WHERE c.relkind IN ('r','p','v','m','S','f','c')) \
+            + (SELECT count(*) FROM pg_proc p JOIN ns ON ns.oid = p.pronamespace) \
+            + (SELECT count(*) FROM pg_type t JOIN ns ON ns.oid = t.typnamespace \
+              WHERE t.typrelid = 0 AND t.typcategory <> 'A') \
+            + (SELECT count(*) FROM ns WHERE nspname <> 'public')";
         let args = [
             "-X",
             "-q",
@@ -531,6 +554,39 @@ mod tests {
             let m = config_message(PgConn::from_url(&bad));
             assert!(!m.contains(PASSWORD) && !m.contains(ENCODED), "{m}");
         }
+    }
+
+    #[test]
+    fn from_url_accepts_application_name_and_sslmode_only() {
+        let c = PgConn::from_url("postgres://u@h/db?application_name=x&sslmode=require").unwrap();
+        assert_eq!(c.sslmode.as_deref(), Some("require"));
+        let c = PgConn::from_url("postgres://u@h/db?application_name=erp+backup").unwrap();
+        assert_eq!(c.sslmode, None);
+    }
+
+    #[test]
+    fn from_url_rejects_other_parameters_naming_only_the_key() {
+        // Silently dropping `host` & co. would retarget the connection.
+        for key in [
+            "host",
+            "port",
+            "dbname",
+            "user",
+            "password",
+            "sslrootcert",
+            "options",
+        ] {
+            let url = format!("postgres://u@h/db?sslmode=require&{key}=sekrit-{PASSWORD}");
+            let m = config_message(PgConn::from_url(&url));
+            assert!(m.contains(key), "{m}");
+            assert!(!m.contains("sekrit") && !m.contains(PASSWORD), "{m}");
+        }
+        let m = config_message(PgConn::from_url(
+            "postgres://u@h/db?host=/var/run/postgresql",
+        ));
+        assert!(m.contains("host") && !m.contains("/var/run"), "{m}");
+        let m = config_message(PgConn::from_url("postgres://u@h/db?port=5555"));
+        assert!(m.contains("port") && !m.contains("5555"), "{m}");
     }
 
     #[test]
@@ -876,6 +932,9 @@ mod tests {
             assert!(lines[8].contains("pg_class") && lines[8].contains("'r','p','v','m','S','f'"));
             assert!(lines[8].contains("pg_catalog") && lines[8].contains("information_schema"));
             assert!(lines[8].contains(r"'pg\_toast%'") && lines[8].contains(r"'pg\_temp\_%'"));
+            // Functions, types and schemas count too, not only relations.
+            assert!(lines[8].contains("pg_proc") && lines[8].contains("pg_type"));
+            assert!(lines[8].contains("pg_namespace") && lines[8].contains("'public'"));
 
             std::fs::write(&answer, "3\n").unwrap();
             assert!(matches!(
