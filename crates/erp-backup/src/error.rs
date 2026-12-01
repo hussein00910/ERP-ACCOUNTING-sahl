@@ -89,10 +89,20 @@ mod tests {
 
     #[test]
     fn tool_error_truncation_respects_char_boundaries() {
-        // 2-byte chars: the 4096-byte cut can land mid-character.
-        let shown = tool("é".repeat(5000));
-        assert!(shown.len() <= "pg_dump failed with exit status 1: ".len() + 4096);
-        assert!(shown.ends_with('é'));
+        // 10_000 bytes of 2-byte chars plus one ASCII byte: the cut at
+        // 10_001 - 4096 = 5905 falls in the middle of a character.
+        let input = format!("{}x", "é".repeat(5000));
+        assert!(!input.is_char_boundary(input.len() - STDERR_LIMIT));
+
+        let kept = tail(&input);
+        assert!(kept.len() <= STDERR_LIMIT);
+        assert!(kept.len() > STDERR_LIMIT - 4);
+        assert!(input.ends_with(kept));
+        assert!(kept.ends_with("éx"));
+
+        let shown = tool(input);
+        assert!(shown.ends_with("éx"));
+        assert!(shown.len() <= "pg_dump failed with exit status 1: ".len() + STDERR_LIMIT);
     }
 
     #[test]

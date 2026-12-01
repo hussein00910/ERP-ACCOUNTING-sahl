@@ -24,7 +24,8 @@ impl Manifest {
             .map_err(|e| BackupError::Io(format!("cannot write {}: {e}", path.display())))
     }
 
-    /// Reads a manifest, rejecting any `format_version` other than 1.
+    /// Reads a manifest, rejecting any `format_version` other than 1 and any
+    /// `stamp`/`file_name` that is not a valid, matching backup name.
     pub fn read(path: &Path) -> Result<Manifest> {
         let bytes = std::fs::read(path)
             .map_err(|e| BackupError::Io(format!("cannot read {}: {e}", path.display())))?;
@@ -42,7 +43,20 @@ impl Manifest {
                 )));
             }
         }
-        serde_json::from_value(value).map_err(invalid)
+        let manifest: Manifest = serde_json::from_value(value).map_err(invalid)?;
+        // Later steps join `file_name` to a directory, so it must be exactly
+        // the archive name of a plausible stamp and nothing else.
+        if !is_plausible_stamp(&manifest.stamp)
+            || manifest.file_name != archive_name(&manifest.stamp)
+        {
+            return Err(BackupError::Integrity(format!(
+                "{}: stamp {:?} and file_name {:?} are not a valid backup name",
+                path.display(),
+                manifest.stamp,
+                manifest.file_name
+            )));
+        }
+        Ok(manifest)
     }
 }
 
@@ -154,6 +168,49 @@ mod tests {
         let err = Manifest::read(&path).unwrap_err();
         assert!(matches!(err, BackupError::Integrity(_)), "{err:?}");
         assert!(err.to_string().contains("format_version"), "{err}");
+    }
+
+    #[test]
+    fn manifest_with_unsafe_or_inconsistent_names_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.json");
+        let cases = [
+            (
+                "file_name ../x",
+                Manifest {
+                    file_name: "../x".into(),
+                    ..sample()
+                },
+            ),
+            (
+                "file_name of another stamp",
+                Manifest {
+                    file_name: archive_name("20261201T033000Z"),
+                    ..sample()
+                },
+            ),
+            (
+                "implausible stamp",
+                Manifest {
+                    stamp: "20261301T000000Z".into(),
+                    file_name: archive_name("20261301T000000Z"),
+                    ..sample()
+                },
+            ),
+            (
+                "traversal stamp",
+                Manifest {
+                    stamp: "../../etc/passwd".into(),
+                    file_name: archive_name("../../etc/passwd"),
+                    ..sample()
+                },
+            ),
+        ];
+        for (what, m) in cases {
+            m.write(&path).unwrap();
+            let err = Manifest::read(&path).unwrap_err();
+            assert!(matches!(err, BackupError::Integrity(_)), "{what}: {err:?}");
+        }
     }
 
     #[test]
