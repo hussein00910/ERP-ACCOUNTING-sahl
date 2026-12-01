@@ -29,11 +29,13 @@ const DEFAULT_TIMEOUT_MINUTES: u64 = 120;
 /// `std::env::var`); an empty or blank value counts as not set, other values
 /// are trimmed.
 ///
-/// - `ERP_BACKUP_DIR` and `ERP_BACKUP_RECIPIENT` (an `age` public key) switch
-///   backups on; neither set means backups are off (`BackupHandle::unconfigured`
-///   and the default schedule), only one of them is an error.
-/// - `ERP_BACKUP_OFFSITE`: `dir:<path>` or `rclone:<remote>:<path>`; unset for
-///   no off-machine copy. `ERP_RCLONE_BIN` (default `rclone`) runs the latter.
+/// - `ERP_BACKUP_DIR` (an absolute path) and `ERP_BACKUP_RECIPIENT` (an `age`
+///   public key) switch backups on; neither set means backups are off
+///   (`BackupHandle::unconfigured` and the default schedule), only one of them
+///   is an error.
+/// - `ERP_BACKUP_OFFSITE`: `dir:<absolute path>` or `rclone:<remote>:<path>`;
+///   unset for no off-machine copy. `ERP_RCLONE_BIN` (default `rclone`) runs
+///   the latter.
 /// - `ERP_BACKUP_TIME` (`HH:MM`, default `02:30`) and `ERP_BACKUP_UTC_OFFSET`
 ///   (`±HH:MM`, default `+03:00`): when the daily backup is due.
 /// - `ERP_BACKUP_KEEP_RECENT` (7) and `ERP_BACKUP_KEEP_MONTHS` (12): positive
@@ -52,6 +54,10 @@ pub fn backup_from_env(
         (Some(_), None) => return Err(format!("{RECIPIENT} is not set, but {DIR} is")),
         (None, Some(_)) => return Err(format!("{DIR} is not set, but {RECIPIENT} is")),
     };
+    // A relative directory would follow the server's working directory.
+    if !Path::new(&dir).is_absolute() {
+        return Err(format!("{DIR} must be an absolute path"));
+    }
     check_recipient(&recipient)
         .map_err(|_| format!("{RECIPIENT} is not an age public key (it starts with age1)"))?;
 
@@ -72,8 +78,14 @@ pub fn backup_from_env(
     let rclone_bin = var(&get, RCLONE_BIN)?.unwrap_or_else(|| "rclone".into());
     let offsite = var(&get, OFFSITE)?
         .map(|spec| {
-            Offsite::parse(&spec, Path::new(&rclone_bin))
-                .map_err(|_| format!("{OFFSITE} must be dir:<path> or rclone:<remote>:<path>"))
+            let offsite = Offsite::parse(&spec, Path::new(&rclone_bin))
+                .map_err(|_| format!("{OFFSITE} must be dir:<path> or rclone:<remote>:<path>"))?;
+            match &offsite {
+                Offsite::Dir(dir) if !dir.is_absolute() => {
+                    Err(format!("{OFFSITE} dir:<path> must be an absolute path"))
+                }
+                _ => Ok(offsite),
+            }
         })
         .transpose()?;
     let minutes: u64 = positive(&get, TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES)?;
@@ -398,6 +410,51 @@ mod tests {
             let err = error_with("ERP_BACKUP_OFFSITE", bad);
             assert!(!err.contains("SECRET"), "{err}");
         }
+    }
+
+    #[test]
+    fn a_relative_backup_dir_is_refused_without_echoing_it() {
+        for bad in [
+            "relative/SECRETDIR",
+            "SECRETDIR",
+            ".",
+            "./SECRETDIR",
+            "../SECRETDIR",
+        ] {
+            let err = error_with("ERP_BACKUP_DIR", bad);
+            assert!(err.contains("absolute"), "{bad}: {err}");
+            assert!(!err.contains("SECRETDIR"), "{err}");
+            assert!(!err.contains(bad), "{err}");
+        }
+        let r = recipient();
+        let (handle, _) = load(&base(&r)).unwrap();
+        assert_eq!(config_of(&handle).dir, PathBuf::from("/srv/erp/backups"));
+    }
+
+    #[test]
+    fn a_relative_offsite_dir_is_refused_without_echoing_it() {
+        for bad in [
+            "dir:relative/SECRETDIR",
+            "dir:SECRETDIR",
+            "dir:.",
+            "dir:../SECRETDIR",
+        ] {
+            let err = error_with("ERP_BACKUP_OFFSITE", bad);
+            assert!(err.contains("absolute"), "{bad}: {err}");
+            assert!(!err.contains("SECRETDIR"), "{err}");
+        }
+        let r = recipient();
+        let mut vars = base(&r);
+        vars.push(("ERP_BACKUP_OFFSITE", "dir:/mnt/offsite"));
+        let (handle, _) = load(&vars).unwrap();
+        assert_eq!(
+            config_of(&handle).offsite,
+            Some(Offsite::Dir(PathBuf::from("/mnt/offsite")))
+        );
+        // An rclone path is a path on the remote, not on this machine.
+        vars.retain(|(k, _)| *k != "ERP_BACKUP_OFFSITE");
+        vars.push(("ERP_BACKUP_OFFSITE", "rclone:mega:erp-backups"));
+        load(&vars).unwrap();
     }
 
     #[test]

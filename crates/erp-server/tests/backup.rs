@@ -699,6 +699,46 @@ async fn a_failed_attempt_is_retried_only_after_30_minutes(pool: PgPool) {
     assert_eq!(newest, "succeeded");
 }
 
+/// A failed run that started `started_ago` seconds ago and finished
+/// `finished_ago` seconds ago with `error`.
+async fn insert_failed_run(pool: &PgPool, started_ago: i32, finished_ago: i32, error: &str) {
+    sqlx::query(
+        "INSERT INTO backup_runs (trigger, status, started_at, finished_at, error)
+         VALUES ('scheduled', 'failed', now() - make_interval(secs => $1),
+                 now() - make_interval(secs => $2), $3)",
+    )
+    .bind(started_ago)
+    .bind(finished_ago)
+    .bind(error)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_retry_delay_counts_from_when_a_long_failed_run_finished(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let schedule = slot_started(&pool, 4 * 3600).await;
+    // Started 2 hours ago, failed 5 minutes ago: the last attempt ended 5
+    // minutes ago, so the 30 minutes have not passed.
+    insert_failed_run(&pool, 2 * 3600, 5 * 60, "boom").await;
+
+    assert!(!tick(&pool, &fx.handle(), &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_interrupted_run_swept_just_now_does_not_delay_the_catch_up(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let schedule = slot_started(&pool, 4 * 3600).await;
+    // `sweep_stale` fails a leftover running row at startup: it started long
+    // ago and "finished" a second ago, which says nothing about a retry.
+    insert_failed_run(&pool, 3 * 3600, 1, "interrupted").await;
+
+    assert!(tick(&pool, &fx.handle(), &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 2);
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_failing_scheduled_backup_is_recorded_and_not_repeated_at_once(pool: PgPool) {
     let mut fx = Fx::new(&pool).await;

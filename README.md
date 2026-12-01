@@ -30,9 +30,9 @@
 | `BIND_ADDR` | لا | `127.0.0.1:8080` | عنوان الاستماع |
 | `ADMIN_PASSWORD` | لا | لا يوجد | كلمة مرور المستخدم `admin`، 12 حرفًا على الأقل بعد حذف الفراغات من طرفيها، وتُستعمل مرة واحدة فقط (انظر أدناه) |
 | `RUST_LOG` | لا | `info` | مستوى السجلات (`tracing`) |
-| `ERP_BACKUP_DIR` | مع `ERP_BACKUP_RECIPIENT` | لا يوجد | مجلد النسخ الاحتياطية المحلية |
+| `ERP_BACKUP_DIR` | مع `ERP_BACKUP_RECIPIENT` | لا يوجد | مجلد النسخ الاحتياطية المحلية (مسار مطلق) |
 | `ERP_BACKUP_RECIPIENT` | مع `ERP_BACKUP_DIR` | لا يوجد | المفتاح العام `age1...` الذي تُشفَّر به النسخ (يولَّد بـ `erp-backup keygen` على جهاز آخر) |
-| `ERP_BACKUP_OFFSITE` | لا | لا يوجد | النسخة الخارجية: `rclone:<remote>:<path>` أو `dir:<path>` |
+| `ERP_BACKUP_OFFSITE` | لا | لا يوجد | النسخة الخارجية: `rclone:<remote>:<path>` أو `dir:<path>` (المسار مطلق) |
 | `ERP_BACKUP_TIME` | لا | `02:30` | وقت النسخة اليومية `HH:MM` |
 | `ERP_BACKUP_UTC_OFFSET` | لا | `+03:00` | فرق التوقيت `±HH:MM` للوقت أعلاه |
 | `ERP_BACKUP_KEEP_RECENT` | لا | `7` | عدد أحدث النسخ المحفوظة |

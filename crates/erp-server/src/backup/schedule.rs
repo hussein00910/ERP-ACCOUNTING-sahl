@@ -118,13 +118,20 @@ pub fn is_due(
     }
 }
 
-/// `(now, newest finished_at of a succeeded run, newest started_at of any run)`
-/// as unix seconds, on the database clock.
+/// `(now, newest finished_at of a succeeded run, newest attempt)` as unix
+/// seconds, on the database clock. An attempt counts from when it ended (from
+/// when it started, if it is still running), so a failure after a long run is
+/// not retried at the very next tick. The exception is `interrupted`:
+/// `sweep_stale` sets its `finished_at` to the time of the sweep (server start,
+/// or after a restore), which says nothing about when the attempt ended and
+/// must not delay the catch-up backup.
 const CLOCK_SQL: &str = r#"
     SELECT floor(extract(epoch FROM now()))::bigint,
            (SELECT floor(extract(epoch FROM max(finished_at)))::bigint
             FROM backup_runs WHERE status = 'succeeded'),
-           (SELECT floor(extract(epoch FROM max(started_at)))::bigint
+           (SELECT floor(extract(epoch FROM max(
+                       CASE WHEN error = 'interrupted' THEN started_at
+                            ELSE coalesce(finished_at, started_at) END)))::bigint
             FROM backup_runs)"#;
 
 /// Starts and runs the scheduled backup when it is due; returns whether a run

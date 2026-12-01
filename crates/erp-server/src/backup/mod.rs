@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use erp_backup::{BackupConfig, BackupReport, Offsite, OffsiteStatus, run_backup};
+use erp_backup::{BackupConfig, BackupReport, Offsite, OffsiteStatus, parse_stamp, run_backup};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -334,7 +334,8 @@ async fn finish(pool: PgPool, run_id: i64, o: Outcome) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `text` without the configuration's paths and secrets, without control
+/// `text` without the configuration's paths and secrets (the database name as
+/// [`mask_database`] says), without control
 /// characters other than newline and tab (PostgreSQL cannot store NUL), and at
 /// most [`TEXT_MAX_CHARS`] characters.
 fn clean(text: &str, cfg: &BackupConfig) -> String {
@@ -361,7 +362,6 @@ fn clean(text: &str, cfg: &BackupConfig) -> String {
     if let Some(password) = &cfg.conn.password {
         secrets.push((password, "***"));
     }
-    secrets.push((&cfg.conn.database, "<database>"));
 
     // Longest first, so a path is never half replaced by its own prefix.
     paths.retain(|p| !p.is_empty());
@@ -373,10 +373,64 @@ fn clean(text: &str, cfg: &BackupConfig) -> String {
     for (secret, mask) in secrets.into_iter().filter(|(s, _)| !s.is_empty()) {
         out = out.replace(secret, mask);
     }
+    let out = mask_database(&out, &cfg.conn.database);
     out.chars()
         .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
         .take(TEXT_MAX_CHARS)
         .collect()
+}
+
+/// A database name shorter than this is masked only as a quoted identifier.
+const DATABASE_MASK_MIN_CHARS: usize = 4;
+
+/// `text` with the database name masked: always where it is a quoted
+/// identifier (`"name"`, as PostgreSQL quotes it in its messages), and, when
+/// it has at least [`DATABASE_MASK_MIN_CHARS`] characters, anywhere else
+/// except inside a backup file name. The archives are named `erp-<stamp>...`,
+/// so a database called `erp` would otherwise turn every file name in a
+/// diagnostic into `<database>-<stamp>...`.
+fn mask_database(text: &str, database: &str) -> String {
+    if database.is_empty() {
+        return text.to_owned();
+    }
+    let quoted = format!("\"{database}\"");
+    let text = text.replace(&quoted, "\"<database>\"");
+    if database.chars().count() < DATABASE_MASK_MIN_CHARS {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for span in backup_file_name_spans(&text) {
+        out.push_str(&text[from..span.start].replace(database, "<database>"));
+        out.push_str(&text[span.clone()]);
+        from = span.end;
+    }
+    out.push_str(&text[from..].replace(database, "<database>"));
+    out
+}
+
+/// The byte ranges of `text` that are exactly a backup file name
+/// ([`parse_stamp`]): a run of letters, digits, `-`, `_` and `.`, without a
+/// full stop that ends a sentence.
+fn backup_file_name_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let is_name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let mut spans = Vec::new();
+    let mut start: Option<usize> = None;
+    // The sentinel closes a word that runs to the end of the text.
+    for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (is_name_char(c), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                let word = text[s..i].trim_end_matches('.');
+                if parse_stamp(word).is_some() {
+                    spans.push(s..s + word.len());
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    spans
 }
 
 #[cfg(test)]
@@ -443,6 +497,36 @@ mod tests {
             clean("copy to /mnt/share/x failed", &dir),
             "copy to <dir>/x failed"
         );
+    }
+
+    #[test]
+    fn clean_keeps_backup_file_names_when_the_database_is_called_erp() {
+        let rclone = Offsite::Rclone {
+            remote: "mega:erp-backups".into(),
+            bin: PathBuf::from("/usr/local/bin/rclone"),
+        };
+        let mut c = cfg(Some(rclone));
+        c.conn = PgConn::from_url("postgres://erp_user:s3cr3t@db.local:5432/erp").unwrap();
+        let text = "cannot delete erp-20261201T023000Z.dump.age and \
+                    erp-20261201T023000Z.manifest.json (mega:erp-backups/erp-20261201T023000Z.dump.age); \
+                    FATAL: database \"erp\" does not exist; password s3cr3t; age1recipientkey; \
+                    the last was erp-20261130T023000Z.dump.age.";
+        let out = clean(text, &c);
+        for kept in [
+            "erp-20261201T023000Z.dump.age and",
+            "erp-20261201T023000Z.manifest.json",
+            "<remote>/erp-20261201T023000Z.dump.age",
+            "was erp-20261130T023000Z.dump.age.",
+        ] {
+            assert!(out.contains(kept), "{kept} not in {out}");
+        }
+        assert!(
+            out.contains("database \"<database>\" does not exist"),
+            "{out}"
+        );
+        for leaked in ["s3cr3t", "age1recipientkey", "mega:", "/srv"] {
+            assert!(!out.contains(leaked), "{leaked} in {out}");
+        }
     }
 
     #[test]
