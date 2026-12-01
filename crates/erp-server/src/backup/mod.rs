@@ -15,6 +15,7 @@ pub mod api;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use erp_backup::{BackupConfig, BackupReport, Offsite, OffsiteStatus, run_backup};
 use serde_json::json;
@@ -95,10 +96,21 @@ fn is_one_running_violation(err: &sqlx::Error) -> bool {
     })
 }
 
+/// Waits between the attempts to record a run's outcome: 5 attempts over about
+/// 1 min 42 s, so a database restart or a burst of pool exhaustion does not
+/// leave the run `running` (which blocks every new run) until a restart.
+pub const FINISH_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+
 /// Makes the backup for run `run_id` (started by [`start_run`]) and records
 /// the outcome and its audit row in one transaction. Never panics: a panic in
-/// the backup code fails the run, and if recording fails a second, best-effort
-/// attempt marks the run `failed`; should that fail too, the row stays
+/// the backup code fails the run. Recording is retried with the real outcome
+/// ([`FINISH_RETRY_DELAYS`]); only then is a stored backup recorded as
+/// `failed`, still naming its file. Should that fail too, the row stays
 /// `running` until [`sweep_stale`] at the next start. Failures are logged.
 pub async fn execute_run(pool: PgPool, handle: BackupHandle, run_id: i64) {
     let outcome = produce(&pool, &handle).await;
@@ -109,18 +121,57 @@ pub async fn execute_run(pool: PgPool, handle: BackupHandle, run_id: i64) {
     {
         tracing::error!(run_id, %reason, "backup run failed");
     }
-    if let Err(err) = finish(&pool, run_id, &outcome).await {
-        tracing::error!(run_id, ?err, "recording the backup run result failed");
-        let fallback = Outcome::failed("the result of this run could not be recorded".into());
-        if let Err(err) = finish(&pool, run_id, &fallback).await {
-            tracing::error!(
+    record(run_id, outcome, &FINISH_RETRY_DELAYS, |o| {
+        finish(pool.clone(), run_id, o)
+    })
+    .await;
+}
+
+/// Records `outcome` with `finish`, retrying after each of `delays`. If every
+/// attempt fails and a backup was stored, records it as `failed` with its file
+/// (same retries); a failed outcome has nothing more to fall back to.
+async fn record<F, Fut>(run_id: i64, outcome: Outcome, delays: &[Duration], mut finish: F)
+where
+    F: FnMut(Outcome) -> Fut,
+    Fut: Future<Output = Result<(), ApiError>>,
+{
+    let fallback = outcome.unrecorded();
+    if attempt(run_id, &outcome, delays, &mut finish).await {
+        return;
+    }
+    if let Some(fallback) = fallback
+        && attempt(run_id, &fallback, delays, &mut finish).await
+    {
+        return;
+    }
+    tracing::error!(
+        run_id,
+        "giving up recording the backup run; the startup sweep will mark it interrupted"
+    );
+}
+
+/// `1 + delays.len()` attempts; whether one succeeded.
+async fn attempt<F, Fut>(run_id: i64, o: &Outcome, delays: &[Duration], finish: &mut F) -> bool
+where
+    F: FnMut(Outcome) -> Fut,
+    Fut: Future<Output = Result<(), ApiError>>,
+{
+    for n in 0..=delays.len() {
+        match finish(o.clone()).await {
+            Ok(()) => return true,
+            Err(err) => tracing::error!(
                 run_id,
+                attempt = n + 1,
+                status = o.status,
                 ?err,
-                "marking the backup run failed did not work either; \
-                 the startup sweep will mark it interrupted"
-            );
+                "recording the backup run result failed"
+            ),
+        }
+        if let Some(delay) = delays.get(n) {
+            tokio::time::sleep(*delay).await;
         }
     }
+    false
 }
 
 /// Fails every run left `running` (by a server that stopped mid-run) with the
@@ -137,7 +188,7 @@ pub async fn sweep_stale(pool: &PgPool) -> Result<u64, ApiError> {
 }
 
 /// The final state of a run, as stored and audited.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Outcome {
     status: &'static str,
     file_name: Option<String>,
@@ -160,6 +211,21 @@ impl Outcome {
             error: Some(reason),
             warnings: None,
         }
+    }
+
+    /// What to record when this outcome cannot be: a stored backup becomes a
+    /// `failed` run that still names its file; a failed run has no fallback.
+    fn unrecorded(&self) -> Option<Self> {
+        self.file_name.as_ref()?;
+        Some(Self {
+            status: "failed",
+            error: Some(
+                "the backup file was stored, but the run record could not be \
+                 completed with its real outcome"
+                    .into(),
+            ),
+            ..self.clone()
+        })
     }
 
     /// `Err` from `run_backup` always means no backup was stored.
@@ -204,8 +270,9 @@ async fn produce(pool: &PgPool, handle: &BackupHandle) -> Outcome {
     let task = tokio::spawn(async move { run_backup(&task_settings.config, &stamp).await });
     let result = match task.await {
         Ok(result) => result.map_err(|e| e.to_string()),
-        Err(err) => {
-            tracing::error!(error = %err, "the backup task panicked");
+        Err(_) => {
+            // No panic payload in the log: it could carry anything.
+            tracing::error!("the backup task panicked");
             Err("the backup task stopped unexpectedly".into())
         }
     };
@@ -214,7 +281,7 @@ async fn produce(pool: &PgPool, handle: &BackupHandle) -> Outcome {
 
 /// Moves the run out of `running` and writes its audit row, atomically. A run
 /// that is no longer `running` (swept meanwhile) is left as it is.
-async fn finish(pool: &PgPool, run_id: i64, o: &Outcome) -> Result<(), ApiError> {
+async fn finish(pool: PgPool, run_id: i64, o: Outcome) -> Result<(), ApiError> {
     let mut tx = pool.begin().await?;
     let row: Option<(String, Option<i64>)> = sqlx::query_as(
         "UPDATE backup_runs
@@ -414,5 +481,135 @@ mod tests {
         assert_eq!(failed.offsite_status, Some("failed"));
         assert_eq!(failed.error.as_deref(), Some("no route"));
         assert_eq!(failed.warnings.as_deref(), Some("local: a\noffsite: b"));
+    }
+
+    const FAST: [Duration; 4] = [Duration::from_millis(1); 4];
+
+    async fn running_row(pool: &PgPool) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO backup_runs (trigger, status) VALUES ('manual', 'running') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    fn stored() -> Outcome {
+        Outcome::from_result(Ok(report(OffsiteStatus::Uploaded, vec![])), &cfg(None))
+    }
+
+    /// `record` over the real `finish`, failing the first `fail` attempts;
+    /// returns how many attempts were made.
+    async fn record_failing(pool: &PgPool, run_id: i64, outcome: Outcome, fail: usize) -> usize {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&calls);
+        record(run_id, outcome, &FAST, move |o| {
+            let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let pool = pool.clone();
+            async move {
+                if n <= fail {
+                    Err(ApiError::Internal)
+                } else {
+                    finish(pool, run_id, o).await
+                }
+            }
+        })
+        .await;
+        calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    type Row = (
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    );
+
+    async fn row(pool: &PgPool, id: i64) -> Row {
+        sqlx::query_as(
+            "SELECT status, file_name, size_bytes, sha256, offsite_status, error,
+                    finished_at IS NOT NULL
+             FROM backup_runs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    async fn audits(pool: &PgPool, id: i64) -> Vec<serde_json::Value> {
+        sqlx::query_scalar(
+            "SELECT details FROM audit_log WHERE action = 'backup.run' AND target_id = $1",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[test]
+    fn the_production_schedule_is_five_attempts_over_about_a_hundred_seconds() {
+        let secs: Vec<u64> = FINISH_RETRY_DELAYS.iter().map(Duration::as_secs).collect();
+        assert_eq!(secs, [2, 10, 30, 60]);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn transient_finish_failures_are_retried_with_the_real_outcome(pool: PgPool) {
+        let id = running_row(&pool).await;
+        assert_eq!(record_failing(&pool, id, stored(), 4).await, 5);
+
+        let (status, file, size, sha, offsite, error, finished) = row(&pool, id).await;
+        assert_eq!(status, "succeeded");
+        assert_eq!(file.as_deref(), Some("erp-20261201T023000Z.dump.age"));
+        assert_eq!(size, Some(1234));
+        assert_eq!(sha, Some("ab".repeat(32)));
+        assert_eq!(offsite.as_deref(), Some("uploaded"));
+        assert_eq!(error, None);
+        assert!(finished);
+        let audits = audits(&pool, id).await;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0]["status"], "succeeded");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn after_five_failures_a_stored_backup_is_failed_but_keeps_its_file(pool: PgPool) {
+        let id = running_row(&pool).await;
+        // Five attempts with the real outcome, then the fallback (whose own
+        // first attempt succeeds here).
+        assert_eq!(record_failing(&pool, id, stored(), 5).await, 6);
+
+        let (status, file, size, sha, offsite, error, finished) = row(&pool, id).await;
+        assert_eq!(status, "failed");
+        assert_eq!(file.as_deref(), Some("erp-20261201T023000Z.dump.age"));
+        assert_eq!(size, Some(1234));
+        assert_eq!(sha, Some("ab".repeat(32)));
+        assert_eq!(offsite.as_deref(), Some("uploaded"));
+        assert!(finished);
+        let error = error.unwrap();
+        assert!(error.contains("backup file was stored"), "{error}");
+        assert!(!error.contains('/'), "{error}");
+        let audits = audits(&pool, id).await;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0]["status"], "failed");
+        assert_eq!(audits[0]["file_name"], "erp-20261201T023000Z.dump.age");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn when_even_the_fallback_fails_the_row_is_left_for_the_sweep(pool: PgPool) {
+        let id = running_row(&pool).await;
+        assert_eq!(record_failing(&pool, id, stored(), usize::MAX).await, 10);
+        assert_eq!(row(&pool, id).await.0, "running");
+        assert!(audits(&pool, id).await.is_empty());
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_failed_outcome_has_no_fallback_round(pool: PgPool) {
+        let id = running_row(&pool).await;
+        let failed = Outcome::failed("pg_dump failed".into());
+        assert_eq!(record_failing(&pool, id, failed, usize::MAX).await, 5);
+        assert_eq!(row(&pool, id).await.0, "running");
     }
 }
