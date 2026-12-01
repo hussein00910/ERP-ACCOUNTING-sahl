@@ -61,10 +61,10 @@ cargo run -p erp-server
 | `POST /vouchers/receipt` | `journal.post` | سند قبض (مدين الصندوق، دائن الطرف المقابل) |
 | `POST /vouchers/payment` | `journal.post` | سند صرف (مدين الطرف المقابل، دائن الصندوق) |
 | `GET /reports/trial-balance?branch_id=&as_of=` | `reports.read` (وللملفات أيضًا `reports.export`) | ميزان المراجعة |
-| `GET /reports/account-statement?account=&from=&to=&branch_id=` | `reports.read` | كشف حساب برصيد افتتاحي وجارٍ وختامي |
-| `GET /reports/general-ledger?from=&to=&branch_id=&account_from=&account_to=` | `reports.read` | الأستاذ العام: كشف كل حساب له حركة في الفترة أو رصيد افتتاحي |
-| `GET /reports/income-statement?from=&to=&branch_id=` | `reports.read` | قائمة الأرباح والخسائر مجمّعة حسب شجرة الحسابات |
-| `GET /reports/balance-sheet?as_of=&branch_id=` | `reports.read` | الميزانية العمومية مجمّعة حسب شجرة الحسابات |
+| `GET /reports/account-statement?account=&from=&to=&branch_id=` | `reports.read` (وللملفات أيضًا `reports.export`) | كشف حساب برصيد افتتاحي وجارٍ وختامي |
+| `GET /reports/general-ledger?from=&to=&branch_id=&account_from=&account_to=` | `reports.read` (وللملفات أيضًا `reports.export`) | الأستاذ العام: كشف كل حساب له حركة في الفترة أو رصيد افتتاحي |
+| `GET /reports/income-statement?from=&to=&branch_id=` | `reports.read` (وللملفات أيضًا `reports.export`) | قائمة الأرباح والخسائر مجمّعة حسب شجرة الحسابات |
+| `GET /reports/balance-sheet?as_of=&branch_id=` | `reports.read` (وللملفات أيضًا `reports.export`) | الميزانية العمومية مجمّعة حسب شجرة الحسابات |
 
 تفاصيل التقارير الثلاثة الجديدة (كلها تتطلب `reports.read`، ومن دونها 403 يُسجَّل في التدقيق):
 
@@ -83,7 +83,7 @@ cargo run -p erp-server
 - **القيم** مطابقة تمامًا وبأحرف صغيرة: أي قيمة أخرى (ومنها الفارغة) 422 `invalid_format` أو `invalid_lang`.
 - **الصلاحية:** أي ملف (`pdf` أو `xlsx`) يحتاج `reports.export` إضافة إلى `reports.read`، أما JSON فتكفيه `reports.read`. الدوران `admin` و`accountant` يملكانها (`0005`). بدونها 403 يُسجَّل `auth.forbidden` بالصلاحية `reports.export`، ويُرفض الطلب قبل قراءة أي شيء من الدفاتر حتى لو كانت بقية معاملاته خاطئة.
 - **ترتيب الفحص:** `reports.read` ثم الاستعلام (422 `invalid_body`) ثم `format` و`lang` ثم `reports.export` للملفات ثم معاملات التقرير نفسه (فخطأ تاريخ مع `format=xml` يعيد `invalid_format`).
-- **الاستجابة:** 200 مع `Content-Type` (`application/pdf` أو `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) و`Content-Disposition: attachment; filename="..."` و`Cache-Control: no-store`. اسم الملف اسم التقرير وتاريخه: `trial-balance-all.pdf` (أو `trial-balance-2026-03-31.pdf`)، و`balance-sheet-<as_of>` (أو `all`)، و`income-statement-<to>` و`general-ledger-<to>`، و`account-statement-<الرمز>-<from>_<to>`؛ وكل حرف خارج `[A-Za-z0-9_-]` يصير `_`.
+- **الاستجابة:** 200 مع `Content-Type` (`application/pdf` أو `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) و`Content-Disposition: attachment; filename="..."` و`Cache-Control: no-store`. اسم الملف اسم التقرير وتاريخه أو فترته: `trial-balance-all.pdf` (أو `trial-balance-2026-03-31.pdf`)، و`balance-sheet-<as_of>` (أو `all`)، و`income-statement-<from>_<to>` و`general-ledger-<from>_<to>`، و`account-statement-<الرمز>-<from>_<to>`؛ وكل حرف خارج `[A-Za-z0-9_-]` يصير `_`.
 - **المحتوى:** يُبنى الملف من الـ JSON نفسه الذي يعيده التقرير، فالأرقام مطابقة له بالهللة. أخطاء التقرير (`unknown_branch` و`invalid_date` و`too_many_rows` وغيرها) تعود 422 كما هي بلا ملف وبلا صف تدقيق. إن فقد الـ JSON حقلًا أو اختلف نوعه (خلل في السيرفر لا في الطلب) فالاستجابة 500 لا خلية فارغة.
 - **التدقيق:** كل تصدير ناجح يكتب صفًا واحدًا `report.export` (`target_type` = `report` وبلا `target_id`) قبل إعادة الملف، وتفاصيله `report` و`format` و`lang` و`filters` (معاملات التقرير كما أعادها، والغائب منها `null`). لا صف لطلب JSON ولا لطلب فاشل.
 - **PDF:** A4 عمودي بخط IBM Plex Sans Arabic المضمَّن، وبلا أي تاريخ أو اسم منتج في بياناته الوصفية، فمخرجاته حتمية: الدخل نفسه يعطي البايتات نفسها. **XLSX:** ورقة واحدة، المبالغ أرقام حقيقية بصيغة `#,##0.00` حتى 15 رقمًا من الهللات وما فوقها نص دقيق، وفي خصائص الملف ختم زمني لوقت إنشائه، فهو ليس حتميًا بالبايتات (القيم حتمية).

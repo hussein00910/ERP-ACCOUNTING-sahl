@@ -772,7 +772,12 @@ async fn ledger_xlsx_has_one_block_per_account_equal_to_the_json(pool: PgPool) {
     let (status, json_body) = get_json(&s, &uri).await;
     assert_eq!(status, StatusCode::OK, "{json_body}");
     let (status, headers, bytes) = get_raw(&s, &format!("{uri}&format=xlsx")).await;
-    assert_download(status, &headers, XLSX, "general-ledger-2026-03-31.xlsx");
+    assert_download(
+        status,
+        &headers,
+        XLSX,
+        "general-ledger-2026-01-01_2026-03-31.xlsx",
+    );
     let range = sheet(&bytes);
 
     assert_eq!(text(&range, 0, 0), "الأستاذ العام");
@@ -852,7 +857,7 @@ async fn ledger_xlsx_has_one_block_per_account_equal_to_the_json(pool: PgPool) {
         status,
         &headers,
         "application/pdf",
-        "general-ledger-2026-03-31.pdf",
+        "general-ledger-2026-01-01_2026-03-31.pdf",
     );
     assert!(pdf.starts_with(b"%PDF-"));
 }
@@ -904,7 +909,7 @@ async fn ledger_without_accounts_is_one_section_with_no_data(pool: PgPool) {
         status,
         &headers,
         "application/pdf",
-        "general-ledger-2026-03-31.pdf",
+        "general-ledger-2026-01-01_2026-03-31.pdf",
     );
     assert!(pdf.starts_with(b"%PDF-"));
     let (status, _, bytes) = get_raw(&s, &format!("{uri}&format=xlsx&lang=en")).await;
@@ -926,7 +931,12 @@ async fn income_statement_xlsx_figures_equal_the_json(pool: PgPool) {
     let (status, json_body) = get_json(&s, &uri).await;
     assert_eq!(status, StatusCode::OK, "{json_body}");
     let (status, headers, bytes) = get_raw(&s, &format!("{uri}&format=xlsx")).await;
-    assert_download(status, &headers, XLSX, "income-statement-2026-03-31.xlsx");
+    assert_download(
+        status,
+        &headers,
+        XLSX,
+        "income-statement-2026-01-01_2026-03-31.xlsx",
+    );
     let range = sheet(&bytes);
 
     assert_eq!(text(&range, 0, 0), "قائمة الدخل");
@@ -980,7 +990,12 @@ async fn income_statement_without_entries_lists_every_account_at_zero(pool: PgPo
     let uri = "/reports/income-statement?from=2025-01-01&to=2025-12-31";
     let (_, json_body) = get_json(&s, uri).await;
     let (status, headers, bytes) = get_raw(&s, &format!("{uri}&format=xlsx&lang=en")).await;
-    assert_download(status, &headers, XLSX, "income-statement-2025-12-31.xlsx");
+    assert_download(
+        status,
+        &headers,
+        XLSX,
+        "income-statement-2025-01-01_2025-12-31.xlsx",
+    );
     let range = sheet(&bytes);
     assert_eq!(text(&range, 0, 0), "Income Statement");
     let next = financial_section(&range, 5, "Revenue", &json_body["revenue"], "Total revenue");
@@ -1406,7 +1421,12 @@ async fn ledger_export_over_the_row_cap_is_422_without_audit(pool: PgPool) {
         &format!("{uri}&account_from=4100&account_to=4100&format=xlsx"),
     )
     .await;
-    assert_download(status, &headers, XLSX, "general-ledger-2026-03-31.xlsx");
+    assert_download(
+        status,
+        &headers,
+        XLSX,
+        "general-ledger-2026-01-01_2026-03-31.xlsx",
+    );
     assert_eq!(count_audit(&pool, "report.export").await, 1);
 }
 
@@ -1465,6 +1485,11 @@ async fn pdf_over_the_layout_budget_is_422_without_audit(pool: PgPool) {
     assert_eq!(count_audit(&pool, "report.export").await, 0);
 
     let (status, headers, _) = get_raw(&s, &format!("{ledger}&format=xlsx")).await;
-    assert_download(status, &headers, XLSX, "general-ledger-2026-03-31.xlsx");
+    assert_download(
+        status,
+        &headers,
+        XLSX,
+        "general-ledger-2026-01-01_2026-03-31.xlsx",
+    );
     assert_eq!(count_audit(&pool, "report.export").await, 1);
 }

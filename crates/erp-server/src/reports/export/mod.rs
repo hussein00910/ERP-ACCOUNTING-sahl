@@ -156,25 +156,29 @@ impl Report {
     }
 
     /// The file name without extension, before [`sanitize_stem`]: the slug
-    /// and the report's date (`as_of`, or `all` when it is absent, for the
-    /// reports as of a date; `to` for the reports over a window). The
-    /// statement also names its account and window. Read with the same
-    /// strict readers as the converters.
+    /// and the report's dates (`as_of`, or `all` when it is absent, for the
+    /// reports as of a date; `<from>_<to>` for the reports over a window).
+    /// The statement also names its account. Read with the same strict
+    /// readers as the converters.
     fn file_stem(self, value: &Value) -> Result<String, ApiError> {
         let slug = self.slug();
+        let window = || -> Result<String, ApiError> {
+            Ok(format!(
+                "{}_{}",
+                str_field(value, "from")?,
+                str_field(value, "to")?
+            ))
+        };
         Ok(match self {
             Self::AccountStatement => format!(
-                "{slug}-{}-{}_{}",
+                "{slug}-{}-{}",
                 str_field(field(value, "account")?, "code")?,
-                str_field(value, "from")?,
-                str_field(value, "to")?,
+                window()?,
             ),
             Self::TrialBalance | Self::BalanceSheet => {
                 format!("{slug}-{}", opt_str(value, "as_of")?.unwrap_or("all"))
             }
-            Self::GeneralLedger | Self::IncomeStatement => {
-                format!("{slug}-{}", str_field(value, "to")?)
-            }
+            Self::GeneralLedger | Self::IncomeStatement => format!("{slug}-{}", window()?),
         })
     }
 }
@@ -448,12 +452,18 @@ mod tests {
             "balance-sheet-2026-03-31"
         );
         assert_eq!(
-            stem(Report::IncomeStatement, json!({ "to": "2026-03-31" })),
-            "income-statement-2026-03-31"
+            stem(
+                Report::IncomeStatement,
+                json!({ "from": "2026-01-01", "to": "2026-03-31" })
+            ),
+            "income-statement-2026-01-01_2026-03-31"
         );
         assert_eq!(
-            stem(Report::GeneralLedger, json!({ "to": "2026-03-31" })),
-            "general-ledger-2026-03-31"
+            stem(
+                Report::GeneralLedger,
+                json!({ "from": "2026-01-01", "to": "2026-03-31" })
+            ),
+            "general-ledger-2026-01-01_2026-03-31"
         );
         assert_eq!(
             stem(
@@ -473,8 +483,17 @@ mod tests {
             (Report::BalanceSheet, json!({ "to": "2026-03-31" })),
             (Report::BalanceSheet, json!({ "as_of": true })),
             (Report::IncomeStatement, json!({ "as_of": "2026-03-31" })),
-            (Report::IncomeStatement, json!({ "to": null })),
+            (
+                Report::IncomeStatement,
+                json!({ "from": "2026-01-01", "to": null }),
+            ),
+            (Report::IncomeStatement, json!({ "to": "2026-03-31" })),
             (Report::GeneralLedger, json!({})),
+            (Report::GeneralLedger, json!({ "to": "2026-03-31" })),
+            (
+                Report::GeneralLedger,
+                json!({ "from": 20260101, "to": "2026-03-31" }),
+            ),
             (
                 Report::AccountStatement,
                 json!({ "from": "2026-01-01", "to": "2026-03-31" }),

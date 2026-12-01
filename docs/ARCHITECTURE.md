@@ -49,7 +49,7 @@ client              (لاحقًا) تطبيق سطح المكتب: Tauri + TypeS
 
 التقارير الخمسة تقبل أيضًا `format=pdf|xlsx` و`lang=ar|en`، وطلب الملف يحتاج `reports.export` إضافة إلى `reports.read` (انظر «تصدير التقارير» أدناه).
 
-الأدوار المزروعة في `0002`: `admin` (كل الصلاحيات الست: `accounts.write` و`journal.post` و`journal.reverse` و`reports.read` و`reports.export` و`users.manage`) و`accountant` (`journal.post` و`journal.reverse` و`reports.read` و`reports.export`). الصلاحية `reports.export` أضافتها `0005`. لا توجد بعد نقطة نهاية تستعمل `users.manage`.
+الأدوار المزروعة في `0002`: `admin` (الصلاحيات الخمس التي عرّفتها: `accounts.write` و`journal.post` و`journal.reverse` و`reports.read` و`users.manage`) و`accountant` (`journal.post` و`journal.reverse` و`reports.read`). ثم منحت `0005` الصلاحية السادسة `reports.export` للدورين `admin` و`accountant`، فصار `admin` يملك الست كلها. لا توجد بعد نقطة نهاية تستعمل `users.manage`.
 
 ### المخطط (migrations)
 - `0001_core_accounting.sql`: الفروع والحسابات والقيود وسطورها، مع قيود التوازن ومنع التعديل والحذف على القيود المرحّلة.
