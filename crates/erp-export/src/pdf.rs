@@ -2,9 +2,11 @@
 //!
 //! Two passes: every block is laid out and measured once ([`prepare`]), the
 //! blocks are paginated ([`paginate`]), then each page is drawn with krilla.
-//! Text cells wrap in the paragraph direction of the language; money, dates
-//! and codes are laid out left to right so their character order never
-//! changes. Output is deterministic: no dates or producer in the metadata.
+//! Text cells wrap in the paragraph direction of the language; money is one
+//! left-to-right run, and dates and codes are laid out with a left-to-right
+//! base direction, so digits never change order while Arabic letters in a
+//! code still read right to left. Every column is at least as wide as its
+//! widest money, date or code cell. Output is deterministic: no dates or producer in the metadata.
 
 use krilla::Document;
 use krilla::color::luma;
@@ -369,11 +371,14 @@ fn text_width(w: f32, indent: f32) -> f32 {
 }
 
 /// The one line of a money, code or date cell at the table size; `None`
-/// for the cells that wrap (text) or draw nothing (empty).
+/// for the cells that wrap (text) or draw nothing (empty). Codes and dates
+/// go through the bidi algorithm with a left-to-right base, so digits and
+/// Latin keep their order and Arabic letters (codes like `1100-حسن`) read
+/// right to left; an amount is one left-to-right run, sign first.
 fn layout_ltr_cell(cell: &Cell, weight: Weight) -> Option<Line> {
     match cell {
         Cell::Empty | Cell::Text(_) => None,
-        Cell::Code(t) | Cell::Date(t) => Some(layout_ltr(t, weight, TABLE_SIZE)),
+        Cell::Code(t) | Cell::Date(t) => Some(layout_line(t, weight, TABLE_SIZE, false)),
         Cell::Money(v) => Some(layout_ltr(&format_money(*v), weight, TABLE_SIZE)),
     }
 }
@@ -1370,6 +1375,46 @@ mod tests {
             );
             assert_ltr_cells_fit(&d, lang);
         }
+    }
+
+    // ---- code and date cells ----
+
+    #[test]
+    fn arabic_letters_in_a_code_keep_their_reading_order() {
+        for weight in [Weight::Regular, Weight::Bold] {
+            let line = layout_ltr_cell(&Cell::Code("1100-حسن".into()), weight).unwrap();
+            let runs: Vec<(&str, bool)> =
+                line.runs.iter().map(|r| (r.text.as_str(), r.rtl)).collect();
+            // Left to right: the digits and the hyphen, then the Arabic run.
+            assert_eq!(runs, [("1100-", false), ("حسن", true)], "{weight:?}");
+            // The Arabic run is shaped right to left: the same glyphs, in the
+            // same visual order, as the word on its own in Arabic text.
+            let word = layout_line("حسن", weight, TABLE_SIZE, true);
+            let ids = |r: &crate::text::Run| r.glyphs.iter().map(|g| g.id).collect::<Vec<_>>();
+            assert_eq!(ids(&line.runs[1]), ids(&word.runs[0]), "{weight:?}");
+            let plain = layout_line("1100-حسن", weight, TABLE_SIZE, false);
+            assert!((line.width - plain.width).abs() < EPS);
+        }
+    }
+
+    #[test]
+    fn ascii_codes_and_dates_are_unchanged() {
+        for code in [
+            "1100",
+            "1-01-001-0001",
+            "A-100",
+            "INV/2026/7",
+            "9223372036854775807",
+        ] {
+            let cell = layout_ltr_cell(&Cell::Code(code.into()), Weight::Regular).unwrap();
+            assert_eq!(
+                cell,
+                layout_ltr(code, Weight::Regular, TABLE_SIZE),
+                "{code}"
+            );
+        }
+        let date = layout_ltr_cell(&Cell::Date("2026-11-30".into()), Weight::Bold).unwrap();
+        assert_eq!(date, layout_ltr("2026-11-30", Weight::Bold, TABLE_SIZE));
     }
 
     #[test]

@@ -305,7 +305,7 @@ pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: 
 }
 
 /// Lay out text as one left-to-right run without bidi analysis — for
-/// numbers, dates and codes whose character order must never change.
+/// formatted amounts, whose character order (sign first) must never change.
 pub(crate) fn layout_ltr(text: &str, weight: Weight, size: f32) -> Line {
     let text = sanitize(text);
     if text.is_empty() {
