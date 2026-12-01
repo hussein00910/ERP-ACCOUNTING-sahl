@@ -202,23 +202,64 @@ async fn retention_keeps_the_two_newest_locally_and_offsite(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn the_monthly_rule_keeps_an_older_month_beyond_keep_recent(pool: PgPool) {
+    let mut fx = Fx::new(&pool, true).await;
+    fx.cfg.retention = Retention {
+        keep_recent: 2,
+        keep_months: 2,
+    };
+    let stamps = [
+        "20261115T010000Z",
+        "20261201T010000Z",
+        "20261202T010000Z",
+        "20261203T010000Z",
+    ];
+    let mut last = None;
+    for s in stamps {
+        let r = run_backup(&fx.cfg, s).await.unwrap();
+        assert_eq!(r.offsite, OffsiteStatus::Uploaded, "{s}");
+        assert!(r.prune_warnings.is_empty(), "{s}: {:?}", r.prune_warnings);
+        last = Some(r);
+    }
+    // keep_recent keeps 12-02 and 12-03; the monthly rule keeps December's
+    // newest (12-03, already kept) and November's newest, 11-15, although it is
+    // older than the two most recent. Only 12-01 expires (in the last run).
+    let kept = pairs(&[stamps[0], stamps[2], stamps[3]]);
+    assert_eq!(names(&fx.cfg.dir), kept);
+    let Some(Offsite::Dir(offsite)) = &fx.cfg.offsite else {
+        unreachable!()
+    };
+    assert_eq!(names(offsite), kept);
+    let last = last.unwrap();
+    let want = vec![archive_name(stamps[1]), manifest_name(stamps[1])];
+    assert_eq!(last.pruned_local, want);
+    assert_eq!(last.pruned_offsite, want);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn verify_passes_and_every_kind_of_damage_fails(pool: PgPool) {
     let fx = Fx::new(&pool, false).await;
     run_backup(&fx.cfg, STAMP).await.unwrap();
     let pg = &fx.cfg.pg;
 
-    let ok = verify_archive(&fx.archive(), Some(&fx.manifest()), &fx.identity, pg)
-        .await
-        .unwrap();
+    let ok = verify_archive(
+        &fx.archive(),
+        Some(&fx.manifest()),
+        &fx.identity,
+        pg,
+        &fx.cfg.dir,
+    )
+    .await
+    .unwrap();
     assert!(ok.sha256_checked && ok.toc_entries > 0);
-    let ok = verify_archive(&fx.archive(), None, &fx.identity, pg)
+    let ok = verify_archive(&fx.archive(), None, &fx.identity, pg, &fx.cfg.dir)
         .await
         .unwrap();
     assert!(!ok.sha256_checked && ok.toc_entries > 0);
 
     // Wrong identity.
     let (wrong, _) = generate_identity();
-    let err = verify_archive(&fx.archive(), Some(&fx.manifest()), &wrong, pg)
+    let err = verify_archive(&fx.archive(), Some(&fx.manifest()), &wrong, pg, &fx.cfg.dir)
         .await
         .unwrap_err();
     assert!(matches!(err, BackupError::Crypto(_)), "{err:?}");
@@ -229,11 +270,11 @@ async fn verify_passes_and_every_kind_of_damage_fails(pool: PgPool) {
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0x01;
     std::fs::write(&a, &bytes).unwrap();
-    let err = verify_archive(&a, Some(&m), &fx.identity, pg)
+    let err = verify_archive(&a, Some(&m), &fx.identity, pg, &fx.cfg.dir)
         .await
         .unwrap_err();
     assert!(matches!(err, BackupError::Integrity(_)), "{err:?}");
-    let err = verify_archive(&a, None, &fx.identity, pg)
+    let err = verify_archive(&a, None, &fx.identity, pg, &fx.cfg.dir)
         .await
         .unwrap_err();
     assert!(matches!(err, BackupError::Crypto(_)), "{err:?}");
@@ -242,11 +283,11 @@ async fn verify_passes_and_every_kind_of_damage_fails(pool: PgPool) {
     let (a, m) = fx.scratch_copy();
     let bytes = std::fs::read(&a).unwrap();
     std::fs::write(&a, &bytes[..bytes.len() - 100]).unwrap();
-    let err = verify_archive(&a, Some(&m), &fx.identity, pg)
+    let err = verify_archive(&a, Some(&m), &fx.identity, pg, &fx.cfg.dir)
         .await
         .unwrap_err();
     assert!(matches!(err, BackupError::Integrity(_)), "{err:?}");
-    let err = verify_archive(&a, None, &fx.identity, pg)
+    let err = verify_archive(&a, None, &fx.identity, pg, &fx.cfg.dir)
         .await
         .unwrap_err();
     assert!(matches!(err, BackupError::Crypto(_)), "{err:?}");
@@ -257,7 +298,7 @@ async fn verify_passes_and_every_kind_of_damage_fails(pool: PgPool) {
     manifest.sha256 = "0".repeat(64);
     std::fs::remove_file(&m).unwrap();
     manifest.write(&m).unwrap();
-    let err = verify_archive(&a, Some(&m), &fx.identity, pg)
+    let err = verify_archive(&a, Some(&m), &fx.identity, pg, &fx.cfg.dir)
         .await
         .unwrap_err();
     assert!(matches!(err, BackupError::Integrity(_)), "{err:?}");
@@ -291,6 +332,7 @@ async fn restore_into_an_empty_database_reproduces_the_data(pool: PgPool) {
         &fx.identity,
         &conn_for(&target),
         &fx.cfg.pg,
+        &fx.cfg.dir,
         TIMEOUT,
     )
     .await
@@ -327,6 +369,7 @@ async fn restore_into_a_non_empty_database_is_refused_before_decrypting(pool: Pg
         &wrong,
         &fx.cfg.conn,
         &fx.cfg.pg,
+        &fx.cfg.dir,
         TIMEOUT,
     )
     .await

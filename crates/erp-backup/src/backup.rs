@@ -71,6 +71,9 @@ pub struct BackupReport {
     pub pruned_local: Vec<String>,
     /// Names deleted from the off-machine target, each archive before its manifest.
     pub pruned_offsite: Vec<String>,
+    /// One scrubbed entry per target whose pruning of old copies failed
+    /// (`local: …` / `offsite: …`). A prune failure never fails the run.
+    pub prune_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,8 +212,9 @@ fn check_stamp(stamp: &str) -> Result<()> {
 /// are [`BackupError::Config`]; the dump, check, encryption and storing steps
 /// return their own errors, and then nothing under a final name is left and the
 /// temporary directory is gone. Once the archive and manifest are stored, an
-/// off-machine failure is only reported ([`OffsiteStatus::Failed`]); a failure
-/// while pruning `dir` is an `Err` (the new backup is stored nonetheless).
+/// off-machine failure is only reported ([`OffsiteStatus::Failed`]), and a
+/// failure while pruning old copies (local or remote) is only an entry in
+/// [`BackupReport::prune_warnings`]: `Err` always means no backup was stored.
 pub async fn run_backup(cfg: &BackupConfig, stamp: &str) -> Result<BackupReport> {
     check_recipient(&cfg.recipient)?;
     check_stamp(stamp)?;
@@ -251,6 +255,7 @@ pub async fn run_backup(cfg: &BackupConfig, stamp: &str) -> Result<BackupReport>
         offsite: OffsiteStatus::NotConfigured,
         pruned_local: Vec::new(),
         pruned_offsite: Vec::new(),
+        prune_warnings: Vec::new(),
     };
 
     let uploaded = match &cfg.offsite {
@@ -269,22 +274,25 @@ pub async fn run_backup(cfg: &BackupConfig, stamp: &str) -> Result<BackupReport>
         },
     };
 
-    report.pruned_local = prune_local(&cfg.dir, stamp, &cfg.retention).await?;
+    let (pruned, warning) = prune_local(&cfg.dir, stamp, &cfg.retention).await;
+    report.pruned_local = pruned;
+    if let Some(w) = warning {
+        report
+            .prune_warnings
+            .push(scrub(&format!("local: {w}"), cfg));
+    }
 
+    // The remote is pruned only after a verified upload of this run, and
+    // regardless of how local pruning went.
     if let (true, Some(target)) = (uploaded, &cfg.offsite) {
-        report.offsite = match prune_offsite(target, stamp, &cfg.retention).await {
-            Ok(pruned) => {
-                report.pruned_offsite = pruned;
-                OffsiteStatus::Uploaded
-            }
-            Err((pruned, e)) => {
-                report.pruned_offsite = pruned;
-                OffsiteStatus::Failed(scrub(
-                    &format!("uploaded and verified, but pruning the target failed: {e}"),
-                    cfg,
-                ))
-            }
-        };
+        report.offsite = OffsiteStatus::Uploaded;
+        let (pruned, warning) = prune_offsite(target, stamp, &cfg.retention).await;
+        report.pruned_offsite = pruned;
+        if let Some(w) = warning {
+            report
+                .prune_warnings
+                .push(scrub(&format!("offsite: {w}"), cfg));
+        }
     }
     Ok(report)
 }
@@ -447,11 +455,13 @@ fn scrub(text: &str, cfg: &BackupConfig) -> String {
 
 /// What to delete from a target whose backup names are `listing`, as groups
 /// deleted in order: each expired archive followed by its manifest (when
-/// listed), then manifests whose archive is gone and that are older than the
-/// newest listed archive (left over by an interrupted prune; an upload or a
-/// publish always stores the archive first, so a newer orphan may still be in
-/// progress and is left alone). Names of `current` are never included, and
-/// every name is a listed name that passes `parse_stamp`.
+/// listed), then manifests whose archive is gone and whose stamp is older than
+/// the oldest listed archive (kept or expired alike). Such a manifest can only
+/// be left over by an interrupted prune of an even older archive; any other
+/// orphan is left alone (an upload or publish stores the archive first, so a
+/// newer orphan may belong to a run in progress or to something unexpected).
+/// Names of `current` are never included, and every name is a listed name that
+/// passes `parse_stamp`.
 fn plan_prune(listing: &[String], current: &str, r: &Retention) -> Vec<Vec<String>> {
     let listed: BTreeSet<&str> = listing
         .iter()
@@ -481,12 +491,12 @@ fn plan_prune(listing: &[String], current: &str, r: &Retention) -> Vec<Vec<Strin
         groups.push(group);
     }
 
-    if let Some(newest) = archives.last() {
+    if let Some(oldest) = archives.first() {
         for name in listed.iter().filter(|n| n.ends_with(".manifest.json")) {
             if let Some(stamp) = parse_stamp(name)
                 && stamp != current
                 && !archives.contains(stamp)
-                && stamp < *newest
+                && stamp < *oldest
             {
                 groups.push(vec![(*name).to_owned()]);
             }
@@ -515,55 +525,85 @@ fn list_local(dir: &Path) -> Result<Vec<String>> {
 /// Applies retention to `dir`, from a fresh listing. Within a group the archive
 /// goes first: a crash in between leaves an orphan manifest (removed by a later
 /// prune), never an archive that lost its manifest. A file already gone is
-/// skipped; any other failure stops pruning.
-async fn prune_local(dir: &Path, current: &str, r: &Retention) -> Result<Vec<String>> {
+/// skipped; any other failure stops pruning. Returns the names deleted (also
+/// on failure) and the failure, if any, as text naming only the file.
+async fn prune_local(dir: &Path, current: &str, r: &Retention) -> (Vec<String>, Option<String>) {
     let (dir, current, r) = (dir.to_path_buf(), current.to_owned(), *r);
-    blocking(move || {
-        let listing = list_local(&dir)?;
+    let run = blocking(move || {
+        let listing = match list_local(&dir) {
+            Ok(listing) => listing,
+            Err(e) => return Ok((Vec::new(), Some(format!("listing failed: {e}")))),
+        };
         let mut pruned = Vec::new();
         for group in plan_prune(&listing, &current, &r) {
             for name in group {
-                let path = dir.join(&name);
-                match fs::remove_file(&path) {
+                match remove_pruned(&dir.join(&name)) {
                     Ok(()) => pruned.push(name),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => {
-                        return Err(BackupError::Io(format!(
-                            "the new backup is stored, but pruning {name} failed: {e}"
-                        )));
-                    }
+                    Err(e) => return Ok((pruned, Some(format!("pruning {name} failed: {e}")))),
                 }
             }
         }
-        Ok(pruned)
+        Ok((pruned, None))
     })
-    .await
+    .await;
+    run.unwrap_or_else(|e| (Vec::new(), Some(e.to_string())))
+}
+
+/// Deletes one pruned local file.
+#[cfg(not(test))]
+fn remove_pruned(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+/// Paths whose removal fails in tests: the tests run as root, which ignores
+/// permissions, and `chattr +i` needs a capability and a file system that
+/// supports it, so a local prune failure is injected here instead.
+#[cfg(test)]
+static FAIL_REMOVAL: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn remove_pruned(path: &Path) -> io::Result<()> {
+    if FAIL_REMOVAL.lock().unwrap().iter().any(|p| p == path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "injected removal failure",
+        ));
+    }
+    fs::remove_file(path)
 }
 
 /// Applies retention to the off-machine target, from a fresh listing of it.
-/// Same order as [`prune_local`]; on failure, returns what was deleted so far.
+/// Same order as [`prune_local`]; returns what was deleted (also on failure)
+/// and the failure, if any.
 async fn prune_offsite(
     target: &Offsite,
     current: &str,
     r: &Retention,
-) -> std::result::Result<Vec<String>, (Vec<String>, BackupError)> {
-    let listing = target.list().await.map_err(|e| (Vec::new(), e))?;
+) -> (Vec<String>, Option<String>) {
+    let listing = match target.list().await {
+        Ok(listing) => listing,
+        Err(e) => return (Vec::new(), Some(format!("listing failed: {e}"))),
+    };
     let mut pruned = Vec::new();
     for group in plan_prune(&listing, current, r) {
         for name in group {
             if let Err(e) = target.delete(&name).await {
-                return Err((pruned, e));
+                return (pruned, Some(format!("pruning {name} failed: {e}")));
             }
             pruned.push(name);
         }
     }
-    Ok(pruned)
+    (pruned, None)
 }
 
 /// Removes the `.tmp-*` directories in `dir` left by interrupted runs and
-/// returns how many. Symlinks and files are never touched; a missing `dir` is
-/// `Ok(0)`. Blocking: call it at startup, before any run (from async code, on
-/// the blocking pool), since it would also remove a running backup's directory.
+/// returns how many: backup runs' `.tmp-<stamp>` and the `.tmp-verify-*` /
+/// `.tmp-restore-*` directories of verifies and restores that used `dir` as
+/// their work directory. Symlinks and files are never touched; a missing `dir`
+/// is `Ok(0)`. Blocking: call it at startup, before any run (from async code,
+/// on the blocking pool). It must not run concurrently with a backup, verify or
+/// restore using the same `dir`, whose directory it would remove.
 pub fn sweep_temp(dir: &Path) -> Result<usize> {
     let reader = match fs::read_dir(dir) {
         Ok(reader) => reader,
@@ -589,14 +629,17 @@ pub fn sweep_temp(dir: &Path) -> Result<usize> {
 }
 
 /// Checks `archive` against `manifest` (when given) and decrypts it into a new
-/// private temporary directory next to it. The manifest's `file_name` must be
-/// the archive's file name, and its `size_bytes` and `sha256` (of the encrypted
-/// file, as [`run_backup`] records them) must match; all of that is checked
-/// before anything is decrypted.
+/// private `.tmp-<kind>-<random>` directory inside `work_dir` (never beside the
+/// archive, which may sit on removable or shared media). The manifest's
+/// `file_name` must be the archive's file name, and its `size_bytes` and
+/// `sha256` (of the encrypted file, as [`run_backup`] records them) must match;
+/// all of that is checked before anything is decrypted.
 async fn check_and_decrypt(
     archive: &Path,
     manifest: Option<&Path>,
     identity: &str,
+    work_dir: &Path,
+    kind: &'static str,
 ) -> Result<(TempDir, PathBuf, bool)> {
     let checked = manifest.is_some();
     if let Some(manifest) = manifest {
@@ -604,11 +647,8 @@ async fn check_and_decrypt(
         blocking(move || check_against_manifest(&archive, &manifest)).await?;
     }
 
-    let parent = match archive.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let temp_path = blocking(move || new_verify_dir(&parent)).await?;
+    let work_dir = work_dir.to_path_buf();
+    let temp_path = blocking(move || new_work_dir(&work_dir, kind)).await?;
     let temp = TempDir {
         path: Some(temp_path),
     };
@@ -655,12 +695,19 @@ fn check_against_manifest(archive: &Path, manifest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A fresh `.tmp-verify-<pid>-<n>` directory (mode 0700) in `parent`.
-fn new_verify_dir(parent: &Path) -> Result<PathBuf> {
+/// A fresh `.tmp-<kind>-<random>` directory (create_new, mode 0700 on unix)
+/// inside `work_dir`, which is created (0700) if it does not exist.
+fn new_work_dir(work_dir: &Path, kind: &str) -> Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    create_backup_dir(work_dir)?;
     for _ in 0..100 {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!("{TEMP_PREFIX}verify-{}-{n}", std::process::id()));
+        // `RandomState` is seeded randomly per process; mixing in a counter
+        // gives a fresh, unpredictable name each time without a new dependency.
+        let mut hasher = std::hash::RandomState::new().build_hasher();
+        hasher.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
+        hasher.write_u32(std::process::id());
+        let path = work_dir.join(format!("{TEMP_PREFIX}{kind}-{:016x}", hasher.finish()));
         match create_private_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -669,21 +716,24 @@ fn new_verify_dir(parent: &Path) -> Result<PathBuf> {
     }
     Err(BackupError::Io(format!(
         "cannot create a temporary directory in {}",
-        parent.display()
+        work_dir.display()
     )))
 }
 
 /// Checks that `archive` is intact and restorable: when `manifest` is given,
 /// its file name, size and SHA-256 (of the encrypted file) must match; then the
-/// archive is decrypted into a private temporary directory next to it and its
-/// table of contents is read. The temporary directory is always removed.
+/// archive is decrypted into a private `.tmp-verify-*` directory inside
+/// `work_dir` (never beside the archive) and its table of contents is read.
+/// The temporary directory is always removed.
 pub async fn verify_archive(
     archive: &Path,
     manifest: Option<&Path>,
     identity: &str,
     pg: &PgTools,
+    work_dir: &Path,
 ) -> Result<VerifyReport> {
-    let (temp, plain, sha256_checked) = check_and_decrypt(archive, manifest, identity).await?;
+    let (temp, plain, sha256_checked) =
+        check_and_decrypt(archive, manifest, identity, work_dir, "verify").await?;
     let toc = pg.toc_entries(&plain).await;
     temp.remove().await;
     Ok(VerifyReport {
@@ -695,18 +745,21 @@ pub async fn verify_archive(
 /// Restores `archive` into `target`, which must be empty: that is checked
 /// first, before anything is decrypted. Then the same checks as
 /// [`verify_archive`], then one `pg_restore` transaction (nothing is left
-/// half-restored). `target` is always explicit, never taken from the
-/// environment.
+/// half-restored). The decrypted dump lives in a private `.tmp-restore-*`
+/// directory inside `work_dir`, removed on every path. `target` is always
+/// explicit, never taken from the environment.
 pub async fn restore_archive(
     archive: &Path,
     manifest: Option<&Path>,
     identity: &str,
     target: &PgConn,
     pg: &PgTools,
+    work_dir: &Path,
     timeout: Duration,
 ) -> Result<()> {
     pg.ensure_empty(target).await?;
-    let (temp, plain, _) = check_and_decrypt(archive, manifest, identity).await?;
+    let (temp, plain, _) =
+        check_and_decrypt(archive, manifest, identity, work_dir, "restore").await?;
     let restored = async {
         pg.toc_entries(&plain).await?;
         pg.restore_into_empty(target, &plain, timeout).await
@@ -719,7 +772,7 @@ pub async fn restore_archive(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::crypto::generate_identity;
+    use crate::crypto::{generate_identity, sha256_file};
     use crate::manifest::{Manifest, archive_name, manifest_name};
     use crate::test_support::install_script;
     use std::collections::BTreeSet;
@@ -1076,8 +1129,8 @@ mod tests {
         fx.seed(&d, "20261101T000000Z", true); // expired
         fx.seed(&d, "20261110T000000Z", false); // expired, manifest missing
         fx.seed(&d, "20261120T000000Z", true); // kept (2nd newest)
-        // Orphan manifest of an older archive that is already gone.
-        std::fs::write(d.join(manifest_name("20261105T000000Z")), b"{}").unwrap();
+        // Orphan manifest older than every listed archive.
+        std::fs::write(d.join(manifest_name("20261031T000000Z")), b"{}").unwrap();
         for junk in [
             "notes.txt",
             "erp-20261102T000000Z.dump.age.tmp",
@@ -1091,7 +1144,7 @@ mod tests {
         let pruned: BTreeSet<String> = report.pruned_local.iter().cloned().collect();
         let [a1, m1] = pair("20261101T000000Z");
         let a2 = archive_name("20261110T000000Z");
-        let orphan = manifest_name("20261105T000000Z");
+        let orphan = manifest_name("20261031T000000Z");
         assert_eq!(pruned, set(&[&a1, &m1, &a2, &orphan]));
         // An archive is always deleted before its manifest.
         let pos = |n: &str| report.pruned_local.iter().position(|x| x == n).unwrap();
@@ -1159,7 +1212,7 @@ mod tests {
         let archive = fx.dir().join(&a);
         let manifest = fx.dir().join(&m);
 
-        let r = verify_archive(&archive, None, &fx.identity, &fx.pg())
+        let r = verify_archive(&archive, None, &fx.identity, &fx.pg(), &fx.dir())
             .await
             .unwrap();
         assert_eq!(
@@ -1169,14 +1222,14 @@ mod tests {
                 sha256_checked: false
             }
         );
-        let r = verify_archive(&archive, Some(&manifest), &fx.identity, &fx.pg())
+        let r = verify_archive(&archive, Some(&manifest), &fx.identity, &fx.pg(), &fx.dir())
             .await
             .unwrap();
         assert!(r.sha256_checked);
         no_temp_left(&fx.dir());
 
         let (wrong, _) = generate_identity();
-        let err = verify_archive(&archive, None, &wrong, &fx.pg())
+        let err = verify_archive(&archive, None, &wrong, &fx.pg(), &fx.dir())
             .await
             .unwrap_err();
         assert!(matches!(err, BackupError::Crypto(_)), "{err:?}");
@@ -1195,7 +1248,7 @@ mod tests {
         let manifest = fx.dir().join(manifest_name(STAMP));
         let (wrong, _) = generate_identity();
         // A wrong identity shows that no decryption was attempted.
-        let err = verify_archive(&renamed, Some(&manifest), &wrong, &fx.pg())
+        let err = verify_archive(&renamed, Some(&manifest), &wrong, &fx.pg(), &fx.dir())
             .await
             .unwrap_err();
         assert!(matches!(err, BackupError::Integrity(_)), "{err:?}");
@@ -1212,15 +1265,225 @@ mod tests {
 
         fx.tool("psql", "echo 3");
         let (wrong, _) = generate_identity();
-        let err = restore_archive(&archive, None, &wrong, &target, &fx.pg(), secs)
+        let err = restore_archive(&archive, None, &wrong, &target, &fx.pg(), &fx.dir(), secs)
             .await
             .unwrap_err();
         assert!(matches!(err, BackupError::TargetNotEmpty), "{err:?}");
 
         fx.tool("psql", "echo 0");
-        restore_archive(&archive, None, &fx.identity, &target, &fx.pg(), secs)
+        restore_archive(
+            &archive,
+            None,
+            &fx.identity,
+            &target,
+            &fx.pg(),
+            &fx.dir(),
+            secs,
+        )
+        .await
+        .unwrap();
+        no_temp_left(&fx.dir());
+    }
+
+    /// A fake rclone remote backed by the directory `remote`: `copyto`, `lsf`
+    /// (with real sizes) and `deletefile` work on it; with `delete_fails`,
+    /// `deletefile` fails like a remote refusing the delete.
+    fn fake_remote(fx: &Fx, remote: &Path, delete_fails: bool) -> Offsite {
+        std::fs::create_dir_all(remote).unwrap();
+        let delete = if delete_fails {
+            "echo 'remote says: permission denied' >&2; exit 3"
+        } else {
+            "rm \"R/${2##*/}\""
+        };
+        let body = "case \"$1\" in\n\
+             copyto) cp \"$2\" \"R/${3##*/}\";;\n\
+             lsf) for f in R/erp-*; do [ -f \"$f\" ] && printf '%s;%s\\n' \"${f##*/}\" \"$(wc -c < \"$f\" | tr -d ' ')\"; done; exit 0;;\n\
+             deletefile) DELETE;;\n\
+             esac"
+            .replace("DELETE", delete)
+            .replace('R', &remote.display().to_string());
+        rclone(fx, &body)
+    }
+
+    #[tokio::test]
+    async fn orphan_manifests_go_only_when_older_than_every_listed_archive() {
+        let fx = Fx::new();
+        let d = fx.dir();
+        fx.seed(&d, "20261110T000000Z", true); // oldest listed archive, expired
+        fx.seed(&d, "20261120T000000Z", true); // kept
+        let old_orphan = manifest_name("20261105T000000Z");
+        let newer_orphan = manifest_name("20261115T000000Z");
+        for name in [&old_orphan, &newer_orphan] {
+            std::fs::write(d.join(name), b"{}").unwrap();
+        }
+        std::fs::write(d.join("erp-20261101T000000Z.manifest.json.bak"), b"x").unwrap();
+
+        let report = run_backup(&fx.cfg(None), STAMP).await.unwrap();
+        let [a1, m1] = pair("20261110T000000Z");
+        assert_eq!(report.pruned_local, vec![a1, m1, old_orphan.clone()]);
+        let [a2, m2] = pair("20261120T000000Z");
+        let [a, m] = pair(STAMP);
+        assert_eq!(
+            entries(&d),
+            set(&[
+                &a2,
+                &m2,
+                &a,
+                &m,
+                &newer_orphan,
+                "erp-20261101T000000Z.manifest.json.bak",
+            ])
+        );
+        assert!(report.prune_warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_remote_prune_failure_is_a_warning_and_the_upload_still_counts() {
+        let fx = Fx::new();
+        let remote = fx.root.path().join("remote");
+        fx.seed(&remote, "20261101T000000Z", true);
+        fx.seed(&remote, "20261102T000000Z", true);
+        let o = fake_remote(&fx, &remote, true);
+
+        let report = run_backup(&fx.cfg(Some(o)), STAMP).await.unwrap();
+        assert_eq!(report.offsite, OffsiteStatus::Uploaded);
+        assert!(report.pruned_offsite.is_empty());
+        assert_eq!(
+            report.prune_warnings.len(),
+            1,
+            "{:?}",
+            report.prune_warnings
+        );
+        let w = &report.prune_warnings[0];
+        assert!(w.starts_with("offsite: "), "{w}");
+        assert!(w.contains(&archive_name("20261101T000000Z")), "{w}");
+        assert!(w.contains("permission denied"), "{w}");
+        assert_no_secrets(w, &fx, &[&fx.dir(), fx.root.path()]);
+        // Nothing else is lost: the report and this run's copies are intact.
+        let [a, m] = pair(STAMP);
+        assert_eq!(report.file_name, a);
+        assert_eq!(report.sha256, sha256_file(&fx.dir().join(&a)).unwrap());
+        assert!(remote.join(&a).exists() && remote.join(&m).exists());
+        assert!(remote.join(archive_name("20261101T000000Z")).exists());
+    }
+
+    #[tokio::test]
+    async fn a_local_prune_failure_is_a_warning_and_the_remote_is_still_pruned() {
+        let fx = Fx::new();
+        let remote = fx.root.path().join("remote");
+        for s in ["20261101T000000Z", "20261102T000000Z", "20261103T000000Z"] {
+            fx.seed(&fx.dir(), s, true);
+            fx.seed(&remote, s, true);
+        }
+        // Expired locally: 1101 and 1102. Removing the 1102 archive fails.
+        let stuck = fx.dir().join(archive_name("20261102T000000Z"));
+        FAIL_REMOVAL.lock().unwrap().push(stuck.clone());
+        let o = fake_remote(&fx, &remote, false);
+
+        let report = run_backup(&fx.cfg(Some(o)), STAMP).await.unwrap();
+        FAIL_REMOVAL.lock().unwrap().retain(|p| p != &stuck);
+
+        let [a1, m1] = pair("20261101T000000Z");
+        let [a2, m2] = pair("20261102T000000Z");
+        // The names deleted before the failure are still reported.
+        assert_eq!(report.pruned_local, vec![a1.clone(), m1.clone()]);
+        assert_eq!(
+            report.prune_warnings.len(),
+            1,
+            "{:?}",
+            report.prune_warnings
+        );
+        let w = &report.prune_warnings[0];
+        assert!(w.starts_with("local: "), "{w}");
+        assert!(
+            w.contains(&a2) && w.contains("injected removal failure"),
+            "{w}"
+        );
+        assert_no_secrets(w, &fx, &[&fx.dir(), fx.root.path()]);
+        // The manifest of the stuck archive was not deleted before it.
+        assert!(stuck.exists() && fx.dir().join(&m2).exists());
+
+        let [a, m] = pair(STAMP);
+        assert_eq!(report.file_name, a);
+        assert_eq!(report.sha256, sha256_file(&fx.dir().join(&a)).unwrap());
+        assert_eq!(report.offsite, OffsiteStatus::Uploaded);
+        assert_eq!(report.pruned_offsite, vec![a1, m1, a2, m2]);
+        let [a3, m3] = pair("20261103T000000Z");
+        assert_eq!(entries(&remote), set(&[&a3, &m3, &a, &m]));
+    }
+
+    #[tokio::test]
+    async fn verify_and_restore_decrypt_only_inside_the_work_dir() {
+        let fx = Fx::new();
+        run_backup(&fx.cfg(None), STAMP).await.unwrap();
+        let [a, m] = pair(STAMP);
+        let foreign = fx.root.path().join("foreign");
+        std::fs::create_dir(&foreign).unwrap();
+        std::fs::copy(fx.dir().join(&a), foreign.join(&a)).unwrap();
+        std::fs::copy(fx.dir().join(&m), foreign.join(&m)).unwrap();
+        let work = fx.root.path().join("work");
+        let snaps = fx.root.path().join("snaps");
+        std::fs::create_dir(&snaps).unwrap();
+        // While pg_restore reads the decrypted dump, record both directories.
+        fx.tool(
+            "pg_restore",
+            &format!(
+                "case \"$1\" in --list) ls -A '{f}' > '{s}/foreign'; ls -A '{w}' > '{s}/work';; esac\n{RESTORE_OK}",
+                f = foreign.display(),
+                w = work.display(),
+                s = snaps.display(),
+            ),
+        );
+        let snapshot = |name: &str| -> BTreeSet<String> {
+            std::fs::read_to_string(snaps.join(name))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        };
+        let archive = foreign.join(&a);
+        let manifest = foreign.join(&m);
+
+        verify_archive(&archive, Some(&manifest), &fx.identity, &fx.pg(), &work)
             .await
             .unwrap();
-        no_temp_left(&fx.dir());
+        assert_eq!(snapshot("foreign"), set(&[&a, &m]));
+        let during: Vec<_> = snapshot("work").into_iter().collect();
+        assert!(
+            during.len() == 1 && during[0].starts_with(".tmp-verify-"),
+            "{during:?}"
+        );
+        assert_eq!(entries(&foreign), set(&[&a, &m]));
+        assert_eq!(entries(&work), BTreeSet::new());
+
+        let target = fx.cfg(None).conn.with_database("target");
+        restore_archive(
+            &archive,
+            Some(&manifest),
+            &fx.identity,
+            &target,
+            &fx.pg(),
+            &work,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot("foreign"), set(&[&a, &m]));
+        let during: Vec<_> = snapshot("work").into_iter().collect();
+        assert!(
+            during.len() == 1 && during[0].starts_with(".tmp-restore-"),
+            "{during:?}"
+        );
+        assert_eq!(entries(&foreign), set(&[&a, &m]));
+        assert_eq!(entries(&work), BTreeSet::new());
+
+        // A failed decryption leaves nothing in the work dir either.
+        let (wrong, _) = generate_identity();
+        let err = verify_archive(&archive, None, &wrong, &fx.pg(), &work)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BackupError::Crypto(_)), "{err:?}");
+        assert_eq!(entries(&work), BTreeSet::new());
+        assert_eq!(entries(&foreign), set(&[&a, &m]));
     }
 }
