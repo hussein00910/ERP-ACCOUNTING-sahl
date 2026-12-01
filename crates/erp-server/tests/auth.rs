@@ -45,6 +45,8 @@ async fn login_ok_returns_token(pool: PgPool) {
         .collect();
     let expected: HashSet<&str> = [
         "accounts.write",
+        "backups.read",
+        "backups.run",
         "journal.post",
         "journal.reverse",
         "reports.export",
@@ -343,9 +345,9 @@ async fn bootstrap_admin_creates_first_admin_once(pool: PgPool) {
     let app = router(AppState { pool: pool.clone() });
     let token = login_token(&app, "admin", "first-admin-pass").await;
     let (_, body) = send(&app, me_request(Some(&token))).await;
-    // accounts.write, journal.post, journal.reverse, reports.export,
-    // reports.read, users.manage.
-    assert_eq!(body["permissions"].as_array().unwrap().len(), 6);
+    // accounts.write, backups.read, backups.run, journal.post,
+    // journal.reverse, reports.export, reports.read, users.manage.
+    assert_eq!(body["permissions"].as_array().unwrap().len(), 8);
     let (status, _) = send(&app, login_request("admin", "other")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

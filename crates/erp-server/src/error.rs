@@ -103,6 +103,8 @@ fn unprocessable_message(code: &str) -> &'static str {
         // Vouchers (vouchers.rs).
         "zero_amount" => "المبلغ لا يمكن أن يكون صفرًا: يجب أن يكون أكبر من صفر",
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
+        // Backups (backup/).
+        "backup_not_configured" => "النسخ الاحتياطي غير مُعدّ على السيرفر",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -115,6 +117,7 @@ fn conflict_message(code: &str) -> &'static str {
         "duplicate_code" => "رمز الحساب مستخدم من قبل",
         "already_reversed" => "تم عكس هذا القيد من قبل، ولا يمكن عكسه مرة أخرى",
         "cannot_reverse_reversal" => "هذا القيد هو قيد عكسي بنفسه، ولا يمكن عكسه",
+        "backup_running" => "توجد عملية نسخ احتياطي قيد التنفيذ بالفعل",
         _ => CONFLICT_FALLBACK,
     }
 }
@@ -184,6 +187,7 @@ mod tests {
             "date_out_of_range",
             "invalid_format",
             "invalid_lang",
+            "backup_not_configured",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -203,6 +207,7 @@ mod tests {
             "duplicate_code",
             "already_reversed",
             "cannot_reverse_reversal",
+            "backup_running",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

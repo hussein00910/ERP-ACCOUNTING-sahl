@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod app;
 pub mod audit;
 pub mod auth;
+pub mod backup;
 pub mod error;
 pub mod journal;
 pub mod json;
@@ -11,6 +12,6 @@ pub mod reports;
 pub mod state;
 pub mod vouchers;
 
-pub use app::router;
+pub use app::{router, router_with};
 pub use error::ApiError;
 pub use state::AppState;
