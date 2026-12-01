@@ -20,7 +20,7 @@ use krilla::text::{Font, GlyphId, KrillaGlyph};
 use crate::doc::{Cell, ColumnKind, Lang, ReportDoc, RowStyle, Section};
 use crate::error::ExportError;
 use crate::format::format_money;
-use crate::text::{Line, Weight, layout_line, layout_ltr, wrap};
+use crate::text::{Line, Weight, layout_code, layout_line, layout_ltr, wrap};
 
 // ---- page geometry (points) ----
 
@@ -420,7 +420,7 @@ fn text_width(w: f32, indent: f32) -> f32 {
 fn layout_ltr_cell(cell: &Cell, weight: Weight) -> Option<Line> {
     match cell {
         Cell::Empty | Cell::Text(_) => None,
-        Cell::Code(t) | Cell::Date(t) => Some(layout_line(t, weight, TABLE_SIZE, false)),
+        Cell::Code(t) | Cell::Date(t) => Some(layout_code(t, weight, TABLE_SIZE)),
         Cell::Money(v) => Some(layout_ltr(&format_money(*v), weight, TABLE_SIZE)),
     }
 }
@@ -1532,6 +1532,27 @@ mod tests {
             let plain = layout_line("1100-حسن", weight, TABLE_SIZE, false);
             assert!((line.width - plain.width).abs() < EPS);
         }
+    }
+
+    #[test]
+    fn codes_starting_with_arabic_get_no_minus_sign() {
+        for (code, digits, arabic_part) in [("ص-001", "001", "ص-"), ("حسن-1100", "1100", "حسن-")]
+        {
+            let line = layout_ltr_cell(&Cell::Code(code.into()), Weight::Regular).unwrap();
+            let runs: Vec<(&str, bool)> =
+                line.runs.iter().map(|r| (r.text.as_str(), r.rtl)).collect();
+            assert!(
+                runs.iter().all(|(t, _)| !t.starts_with('-')),
+                "{code}: {runs:?}"
+            );
+            // Plain bidi with an LTR base: the whole code is one RTL phrase.
+            // Left to right: the digits, then the Arabic run whose logical
+            // trailing hyphen is drawn on its left, between the two parts.
+            assert_eq!(runs, [(digits, false), (arabic_part, true)], "{code}");
+        }
+        // Signed tokens are kept in text: a negative amount after Arabic.
+        let text = layout_line("مبلغ -1,234.50", Weight::Regular, TABLE_SIZE, false);
+        assert!(text.runs.iter().any(|r| r.text == "-1,234.50" && !r.rtl));
     }
 
     #[test]

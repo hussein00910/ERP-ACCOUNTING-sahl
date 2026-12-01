@@ -9,8 +9,8 @@ pub enum ExportError {
     Invalid(String),
     /// A renderer failed to produce its output.
     Render(String),
-    /// The document needs more layout work than a renderer allows (too many
-    /// wrapped lines): the caller should ask for a smaller report.
+    /// The document has more text than a renderer lays out (more characters
+    /// than `MAX_PDF_TEXT_CHARS`): the caller should ask for a smaller report.
     TooLarge(String),
 }
 

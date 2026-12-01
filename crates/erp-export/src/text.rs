@@ -210,11 +210,12 @@ fn shape(text: &str, weight: Weight, rtl: bool) -> Run {
     }
 }
 
-/// Byte ranges of number tokens in `s`: an optional leading `-`/`+` (not
-/// right after an ASCII letter or digit), ASCII digits, and more digit
-/// groups joined by one of `, . / : -` (e.g. `2026-11-30`, `-1,234.50`,
-/// `12:30`, `05/01/2026`). Ascending and non-overlapping.
-fn number_tokens(s: &str) -> Vec<Range<usize>> {
+/// Byte ranges of number tokens in `s`: when `signed`, an optional leading
+/// `-`/`+` (not right after an ASCII letter or digit), then ASCII digits,
+/// and more digit groups joined by one of `, . / : -` (e.g. `2026-11-30`,
+/// `-1,234.50`, `12:30`, `05/01/2026`). Ascending and non-overlapping.
+fn number_tokens(s: &str, signed: bool) -> Vec<Range<usize>> {
+    let allow_sign = signed;
     let b = s.as_bytes();
     let digits_end = |mut j: usize| {
         while j < b.len() && b[j].is_ascii_digit() {
@@ -226,7 +227,8 @@ fn number_tokens(s: &str) -> Vec<Range<usize>> {
     let mut i = 0;
     while i < b.len() {
         let mut j = i;
-        let signed = matches!(b[j], b'-' | b'+')
+        let signed = allow_sign
+            && matches!(b[j], b'-' | b'+')
             && b.get(j + 1).is_some_and(u8::is_ascii_digit)
             && (j == 0 || !b[j - 1].is_ascii_alphanumeric());
         if signed {
@@ -307,6 +309,18 @@ fn push_runs(
 /// tokens (dates, amounts, times) are kept whole and shown left to right
 /// with their sign first, wherever they stand in the paragraph.
 pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: bool) -> Line {
+    layout_bidi(text, weight, size, rtl_paragraph, true)
+}
+
+/// Lay out a code or a date: bidi with a left-to-right base, number tokens
+/// kept whole, but a hyphen is never taken as a sign (in `ص-001` it
+/// separates the parts, so the code reads `001-ص` visually, as plain bidi
+/// gives).
+pub(crate) fn layout_code(text: &str, weight: Weight, size: f32) -> Line {
+    layout_bidi(text, weight, size, false, false)
+}
+
+fn layout_bidi(text: &str, weight: Weight, size: f32, rtl_paragraph: bool, signed: bool) -> Line {
     let text = sanitize(text);
     if text.is_empty() {
         return Line::empty(size);
@@ -316,7 +330,7 @@ pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: 
     } else {
         Level::ltr()
     };
-    let tokens = number_tokens(&text);
+    let tokens = number_tokens(&text, signed);
     let (copy, orig_of) = bidi_copy(&text, &tokens);
     let info = BidiInfo::new(&copy, Some(level));
     let mut runs = Vec::new();
@@ -851,7 +865,7 @@ mod tests {
     #[test]
     fn number_token_boundaries() {
         let toks = |s: &str| -> Vec<String> {
-            number_tokens(s)
+            number_tokens(s, true)
                 .into_iter()
                 .map(|r| s[r].to_string())
                 .collect()
