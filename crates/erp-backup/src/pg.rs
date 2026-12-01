@@ -289,6 +289,57 @@ async fn read_stderr_tail(pipe: Option<impl AsyncRead + Unpin>) -> String {
     String::from_utf8_lossy(&tail).into_owned()
 }
 
+/// Runs a prepared command to completion and returns its stdout. Stdin is
+/// closed; stdout and stderr are drained concurrently with the wait (a chatty
+/// child can never block on a full pipe) and only the tail of stderr is kept.
+/// The whole run is bounded by `limit`: on expiry the child is killed and
+/// reaped. Dropping the returned future also kills it (`kill_on_drop`).
+/// `not_found` builds the error for a program that does not exist.
+pub(crate) async fn run_command(
+    mut cmd: Command,
+    tool: &'static str,
+    limit: Duration,
+    not_found: impl FnOnce() -> BackupError,
+) -> Result<Vec<u8>> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            not_found()
+        } else {
+            BackupError::Io(format!("cannot run {tool}: {e}"))
+        }
+    })?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let finished = tokio::time::timeout(limit, async {
+        tokio::join!(child.wait(), read_stdout(stdout), read_stderr_tail(stderr))
+    })
+    .await;
+    let (status, stdout, stderr) = match finished {
+        Ok(done) => done,
+        Err(_) => {
+            // Kill and reap, so no zombie or running child is left behind.
+            let _ = child.kill().await;
+            return Err(BackupError::Timeout(tool));
+        }
+    };
+
+    let status = status.map_err(|e| BackupError::Io(format!("cannot wait for {tool}: {e}")))?;
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(BackupError::Tool {
+            tool,
+            status: status.code(),
+            stderr,
+        })
+    }
+}
+
 /// Where the PostgreSQL client tools live: `bin_dir/<tool>` or `<tool>` on `PATH`.
 #[derive(Debug, Clone, Default)]
 pub struct PgTools {
@@ -320,46 +371,13 @@ impl PgTools {
         env: &[(&'static str, String)],
         limit: Duration,
     ) -> Result<Vec<u8>> {
-        let mut cmd = build_command(
+        let cmd = build_command(
             self.program(tool),
             &args,
             env,
             std::env::vars_os().map(|(name, _)| name),
         );
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                self.not_found(tool)
-            } else {
-                BackupError::Io(format!("cannot run {tool}: {e}"))
-            }
-        })?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-
-        let finished = tokio::time::timeout(limit, async {
-            tokio::join!(child.wait(), read_stdout(stdout), read_stderr_tail(stderr))
-        })
-        .await;
-        let (status, stdout, stderr) = match finished {
-            Ok(done) => done,
-            Err(_) => {
-                // Kill and reap, so no zombie or running child is left behind.
-                let _ = child.kill().await;
-                return Err(BackupError::Timeout(tool));
-            }
-        };
-
-        let status = status.map_err(|e| BackupError::Io(format!("cannot wait for {tool}: {e}")))?;
-        if status.success() {
-            Ok(stdout)
-        } else {
-            Err(BackupError::Tool {
-                tool,
-                status: status.code(),
-                stderr,
-            })
-        }
+        run_command(cmd, tool, limit, || self.not_found(tool)).await
     }
 
     /// Dumps the database in custom format to `out` and returns the
