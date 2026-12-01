@@ -43,10 +43,23 @@ enum Command {
     Restore {
         #[command(flatten)]
         source: Source,
-        /// postgres://user:password@host:port/database of the empty target (no default)
-        #[arg(long)]
-        target_url: String,
+        #[command(flatten)]
+        target: Target,
     },
+}
+
+/// Where the empty target database is; exactly one of the two, no default.
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Target {
+    /// postgres://user:password@host:port/database of the empty target. A password
+    /// given here is visible to other local users (`ps`, shell history): prefer
+    /// --target-url-file
+    #[arg(long)]
+    target_url: Option<String>,
+    /// File holding the target URL (`-` reads it from stdin); keeps the password out of argv
+    #[arg(long)]
+    target_url_file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -183,10 +196,33 @@ async fn verify(source: Source) -> Result<()> {
     Ok(())
 }
 
-async fn restore(source: Source, target_url: &str) -> Result<()> {
+/// The target URL from its option; one read from a file or stdin is also added
+/// to `secrets` (whole and its password) so no later error can show it.
+fn target_url(target: Target, secrets: &mut Vec<String>) -> Result<String> {
+    let path = match (target.target_url, target.target_url_file) {
+        (Some(url), _) => return Ok(url),
+        (None, Some(path)) => path,
+        (None, None) => return Err(BackupError::Config("no target URL given".into())),
+    };
+    let read = if path == Path::new("-") {
+        std::io::read_to_string(std::io::stdin())
+    } else {
+        std::fs::read_to_string(&path)
+    };
+    let text = read.map_err(|e| io_error("cannot read target URL file", &path, &e))?;
+    let url = text.trim().to_owned();
+    if url.is_empty() {
+        return Err(BackupError::Config("the target URL file is empty".into()));
+    }
+    secrets.extend(url_passwords(std::slice::from_ref(&url)));
+    secrets.insert(0, url.clone());
+    Ok(url)
+}
+
+async fn restore(source: Source, target: Target, secrets: &mut Vec<String>) -> Result<()> {
     let identity = read_identity(&source.identity)?;
     let manifest = manifest_for(&source)?;
-    let target = PgConn::from_url(target_url)?;
+    let target = PgConn::from_url(&target_url(target, secrets)?)?;
     let work_dir = source.work_dir.unwrap_or_else(std::env::temp_dir);
     let pg = PgTools {
         bin_dir: source.pg_bin_dir,
@@ -232,7 +268,7 @@ async fn main() -> ExitCode {
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let secrets = url_passwords(&lossy);
+    let mut secrets = url_passwords(&lossy);
 
     let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
@@ -249,7 +285,7 @@ async fn main() -> ExitCode {
     let done = match cli.command {
         Command::Keygen { out } => keygen(&out),
         Command::Verify(source) => verify(source).await,
-        Command::Restore { source, target_url } => restore(source, &target_url).await,
+        Command::Restore { source, target } => restore(source, target, &mut secrets).await,
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -257,5 +293,26 @@ async fn main() -> ExitCode {
             eprintln!("{}", redact(&e.to_string(), &secrets));
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_read_from_a_file_is_added_to_the_masked_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("url");
+        std::fs::write(&file, "postgres://u:s3cr3t@h/db\n").unwrap();
+        let target = Target {
+            target_url: None,
+            target_url_file: Some(file),
+        };
+        let mut secrets = Vec::new();
+        let url = target_url(target, &mut secrets).unwrap();
+        assert_eq!(url, "postgres://u:s3cr3t@h/db");
+        let masked = redact("bad: postgres://u:s3cr3t@h/db / s3cr3t", &secrets);
+        assert!(!masked.contains("s3cr3t"), "{masked}");
     }
 }

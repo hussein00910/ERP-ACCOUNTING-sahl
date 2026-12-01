@@ -672,3 +672,231 @@ fn help_and_version_style_requests_succeed_on_stdout() {
     let out = run(&[]);
     assert_eq!(code(&out), Some(1));
 }
+
+// ------------------------------------------------- target URL from file/stdin
+
+/// Runs the binary with `input` on its stdin.
+fn run_with_stdin(args: &[&str], input: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_erp-backup"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn write_url_file(fx: &Fx, content: &str) -> PathBuf {
+    let p = fx.root.path().join("target-url.txt");
+    std::fs::write(&p, content).unwrap();
+    p
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn restore_reads_the_target_url_from_a_file(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let target = create_blank(&pool, &fx.source_db, "cli_restore_file").await;
+    let url = url_with_password(&target);
+    let url_file = write_url_file(&fx, &format!("{url}\n"));
+
+    let out = run(&[
+        "restore",
+        "--archive",
+        path_str(&fx.archive),
+        "--identity",
+        path_str(&fx.identity_file),
+        "--target-url-file",
+        path_str(&url_file),
+    ]);
+    assert_eq!(code(&out), Some(0), "{}", text(&out.stderr));
+    fx.assert_no_secrets(&out, &[&url]);
+
+    let restored = pool_for(&target).await;
+    let roles = count(&pool, "roles").await;
+    assert!(roles > 0);
+    assert_eq!(count(&restored, "roles").await, roles);
+    restored.close().await;
+    drop_database(&pool, &target).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn restore_reads_the_target_url_from_stdin(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let target = create_blank(&pool, &fx.source_db, "cli_restore_stdin").await;
+    let url = url_with_password(&target);
+
+    let out = run_with_stdin(
+        &[
+            "restore",
+            "--archive",
+            path_str(&fx.archive),
+            "--identity",
+            path_str(&fx.identity_file),
+            "--target-url-file",
+            "-",
+        ],
+        &format!("{url}\r\n"),
+    );
+    assert_eq!(code(&out), Some(0), "{}", text(&out.stderr));
+    fx.assert_no_secrets(&out, &[&url]);
+
+    let restored = pool_for(&target).await;
+    assert_eq!(count(&restored, "roles").await, count(&pool, "roles").await);
+    restored.close().await;
+    drop_database(&pool, &target).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn exactly_one_target_option_is_required(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let url = url_with_password(&fx.source_db);
+    let url_file = write_url_file(&fx, &url);
+    let base = [
+        "restore",
+        "--archive",
+        path_str(&fx.archive),
+        "--identity",
+        path_str(&fx.identity_file),
+    ];
+
+    let both = [
+        &base[..],
+        &[
+            "--target-url",
+            &url,
+            "--target-url-file",
+            path_str(&url_file),
+        ],
+    ]
+    .concat();
+    let neither = base.to_vec();
+    for args in [both, neither] {
+        let out = run(&args);
+        assert_eq!(code(&out), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty());
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains("--target-url"), "{stderr}");
+        fx.assert_no_secrets(&out, &[&url]);
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failing_restore_via_the_url_file_leaks_nothing(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let roles = count(&pool, "roles").await;
+    let url = url_with_password(&fx.source_db);
+    let url_file = write_url_file(&fx, &url);
+    let archive = path_str(&fx.archive);
+    let id = path_str(&fx.identity_file);
+
+    // The source database is not empty.
+    let out = run(&[
+        "restore",
+        "--archive",
+        archive,
+        "--identity",
+        id,
+        "--target-url-file",
+        path_str(&url_file),
+    ]);
+    assert_eq!(code(&out), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        text(&out.stderr).contains("not empty"),
+        "{}",
+        text(&out.stderr)
+    );
+    fx.assert_no_secrets(&out, &[&url]);
+    assert_eq!(count(&pool, "roles").await, roles);
+
+    // URLs the library rejects, read from the file and from stdin.
+    for bad in [
+        url.replace("127.0.0.1:5544", "127.0.0.1:notaport"),
+        format!("{url}?host=evil"),
+        url.replace("postgres://", "mysql://"),
+    ] {
+        std::fs::write(&url_file, &bad).unwrap();
+        let out = run(&[
+            "restore",
+            "--archive",
+            archive,
+            "--identity",
+            id,
+            "--target-url-file",
+            path_str(&url_file),
+        ]);
+        assert_eq!(code(&out), Some(1), "{}", text(&out.stderr));
+        assert!(!out.stderr.is_empty());
+        fx.assert_no_secrets(&out, &[&bad]);
+
+        let out = run_with_stdin(
+            &[
+                "restore",
+                "--archive",
+                archive,
+                "--identity",
+                id,
+                "--target-url-file",
+                "-",
+            ],
+            &bad,
+        );
+        assert_eq!(code(&out), Some(1));
+        fx.assert_no_secrets(&out, &[&bad]);
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_empty_or_unreadable_url_file_is_a_clear_error(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let archive = path_str(&fx.archive);
+    let id = path_str(&fx.identity_file);
+    let args = |file: &str| {
+        run(&[
+            "restore",
+            "--archive",
+            archive,
+            "--identity",
+            id,
+            "--target-url-file",
+            file,
+        ])
+    };
+
+    for content in ["", " \n\t\r\n"] {
+        let url_file = write_url_file(&fx, content);
+        let out = args(path_str(&url_file));
+        assert_eq!(code(&out), Some(1));
+        assert!(out.stdout.is_empty());
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains("empty"), "{stderr}");
+    }
+    let out = run_with_stdin(
+        &[
+            "restore",
+            "--archive",
+            archive,
+            "--identity",
+            id,
+            "--target-url-file",
+            "-",
+        ],
+        "\n",
+    );
+    assert_eq!(code(&out), Some(1));
+    assert!(text(&out.stderr).contains("empty"), "{}", text(&out.stderr));
+
+    let missing = fx.root.path().join("no-such-url-file");
+    let out = args(path_str(&missing));
+    assert_eq!(code(&out), Some(1));
+    assert!(text(&out.stderr).contains("no-such-url-file"));
+}
