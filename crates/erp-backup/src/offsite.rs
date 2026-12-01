@@ -498,8 +498,6 @@ mod tests {
     #[cfg(unix)]
     mod rclone {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
-
         const TARGET: &str = "mega:erp-backups";
 
         /// A stub `rclone` in `dir`. It answers `--probe` without logging (used
@@ -509,32 +507,11 @@ mod tests {
         fn write_stub(dir: &Path, body: &str) -> PathBuf {
             let path = dir.join("rclone");
             let script = format!(
-                "#!/bin/sh\n\
-                 if [ \"$1\" = \"--probe\" ]; then exit 0; fi\n\
-                 {{ printf 'CALL'; for a in \"$@\"; do printf '\\t%s' \"$a\"; done; printf '\\n'; }} >> '{log}'\n\
-                 {body}\n",
+                "{{ printf 'CALL'; for a in \"$@\"; do printf '\\t%s' \"$a\"; done; printf '\\n'; }} >> '{log}'\n\
+                 {body}",
                 log = dir.join("calls.log").display(),
             );
-            {
-                let f = std::fs::File::create(&path).unwrap();
-                std::io::Write::write_all(&mut &f, script.as_bytes()).unwrap();
-                f.sync_all().unwrap();
-            }
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            // Another test thread may have forked while the script was open
-            // for writing; executing it then fails with ETXTBSY until that
-            // child has exec'd. Wait it out here, not in production code.
-            for _ in 0..200 {
-                match std::process::Command::new(&path).arg("--probe").status() {
-                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    other => {
-                        other.unwrap();
-                        break;
-                    }
-                }
-            }
+            crate::test_support::install_script(&path, &script);
             path
         }
 
