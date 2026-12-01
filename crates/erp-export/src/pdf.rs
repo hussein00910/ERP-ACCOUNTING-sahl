@@ -48,6 +48,10 @@ const CELL_PAD: f32 = 3.0;
 const INDENT_STEP: f32 = 10.0;
 /// Narrowest width text is wrapped to, however thin the column.
 const MIN_TEXT_W: f32 = 12.0;
+/// Smallest font size a money, code or date cell is shrunk to when the page
+/// is too narrow for every column's widest cell (a last resort: the widest
+/// values the reports can hold fit at the table size).
+const MIN_LTR_SIZE: f32 = 5.0;
 const FOOTER_SIZE: f32 = 8.0;
 const HEADER_GRAY: u8 = 235; // 0.92
 const HEADER_RULE_W: f32 = 0.5;
@@ -114,17 +118,68 @@ pub fn render_pdf(doc: &ReportDoc, lang: Lang) -> Result<Vec<u8>, ExportError> {
 // Layout and pagination
 // ---------------------------------------------------------------------------
 
-/// `(x, width)` per column relative to the start of the content area, widths
-/// proportional to `weight` and summing to `available`. In `Ar` the first
-/// column is the rightmost; in `En` the leftmost.
-fn column_layout(section: &Section, lang: Lang, available: f32) -> Vec<(f32, f32)> {
-    let total: f32 = section.columns.iter().map(|c| f32::from(c.weight)).sum();
-    let mut cursor = 0.0;
-    section
+/// `(x, width)` per column relative to the start of the content area,
+/// summing to `available`. Widths follow `weight`, except that no column is
+/// narrower than its entry in `mins`: such a column gets its minimum and the
+/// others share what is left by weight. If the minimums alone exceed
+/// `available`, `Text` columns keep theirs and the other columns share the
+/// rest in proportion to their minimums (their cells are then drawn
+/// smaller). In `Ar` the first column is the rightmost; in `En` the leftmost.
+fn column_layout(section: &Section, lang: Lang, available: f32, mins: &[f32]) -> Vec<(f32, f32)> {
+    let weights: Vec<f32> = section
         .columns
         .iter()
-        .map(|c| {
-            let w = available * f32::from(c.weight) / total.max(1.0);
+        .map(|c| f32::from(c.weight))
+        .collect();
+    let min_of = |i: usize| mins.get(i).copied().unwrap_or(0.0).max(0.0);
+    let n = weights.len();
+    let mut widths: Vec<Option<f32>> = vec![None; n];
+
+    if (0..n).map(min_of).sum::<f32>() > available {
+        let is_text = |i: usize| section.columns[i].kind == ColumnKind::Text;
+        let text_total: f32 = (0..n).filter(|&i| is_text(i)).map(min_of).sum();
+        let other_total: f32 = (0..n).filter(|&i| !is_text(i)).map(min_of).sum();
+        let scale = ((available - text_total) / other_total.max(f32::MIN_POSITIVE)).max(0.0);
+        for (i, w) in widths.iter_mut().enumerate() {
+            *w = Some(if is_text(i) {
+                min_of(i)
+            } else {
+                min_of(i) * scale
+            });
+        }
+    } else {
+        // Fix every column whose share is below its minimum, then share the
+        // rest again among the others, until no share is below its minimum.
+        loop {
+            let fixed: f32 = widths.iter().flatten().sum();
+            let free_weight: f32 = (0..n)
+                .filter(|&i| widths[i].is_none())
+                .map(|i| weights[i])
+                .sum();
+            let free = (available - fixed).max(0.0);
+            let mut changed = false;
+            for i in 0..n {
+                if widths[i].is_none() && free * weights[i] / free_weight.max(1.0) < min_of(i) {
+                    widths[i] = Some(min_of(i));
+                    changed = true;
+                }
+            }
+            if !changed {
+                for i in 0..n {
+                    if widths[i].is_none() {
+                        widths[i] = Some(free * weights[i] / free_weight.max(1.0));
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    let mut cursor = 0.0;
+    widths
+        .into_iter()
+        .map(|w| {
+            let w = w.unwrap_or(0.0);
             let x = if lang.is_rtl() {
                 available - cursor - w
             } else {
@@ -202,7 +257,44 @@ fn prepare_section(section: &Section, lang: Lang) -> PSection {
         None => Vec::new(),
     };
     let heading_h = HEADING_GAP_BEFORE + lines_h(heading.len(), HEADING_SIZE) + HEADING_GAP_AFTER;
-    let cols = column_layout(section, lang, CONTENT_W);
+    let indented: Vec<bool> = section
+        .columns
+        .iter()
+        .map(|c| c.kind == ColumnKind::Text)
+        .collect();
+    let row_weight = |style: RowStyle| match style {
+        RowStyle::Normal => Weight::Regular,
+        RowStyle::Group | RowStyle::Total => Weight::Bold,
+    };
+    let row_indent = |r: &crate::doc::Row| f32::from(r.indent) * INDENT_STEP;
+
+    // Money, code and date cells are one line that is never wrapped: lay them
+    // out first and make each column at least as wide as its widest such
+    // cell. Wrapped columns need room for their narrowest text and indent.
+    let deepest = section.rows.iter().map(row_indent).fold(0.0, f32::max);
+    let mut mins: Vec<f32> = indented
+        .iter()
+        .map(|&ind| 2.0 * CELL_PAD + MIN_TEXT_W + if ind { deepest } else { 0.0 })
+        .collect();
+    let ltr: Vec<Vec<Option<Line>>> = section
+        .rows
+        .iter()
+        .map(|r| {
+            let weight = row_weight(r.style);
+            let indent = row_indent(r);
+            r.cells
+                .iter()
+                .enumerate()
+                .map(|(ci, cell)| {
+                    let line = layout_ltr_cell(cell, weight)?;
+                    let ind = if indented[ci] { indent } else { 0.0 };
+                    mins[ci] = mins[ci].max(line.width + 2.0 * CELL_PAD + ind);
+                    Some(line)
+                })
+                .collect()
+        })
+        .collect();
+    let cols = column_layout(section, lang, CONTENT_W, &mins);
     let align = section
         .columns
         .iter()
@@ -210,11 +302,6 @@ fn prepare_section(section: &Section, lang: Lang) -> PSection {
             ColumnKind::Money => Align::Right,
             _ => Align::Start,
         })
-        .collect();
-    let indented: Vec<bool> = section
-        .columns
-        .iter()
-        .map(|c| c.kind == ColumnKind::Text)
         .collect();
 
     let header_cells = section
@@ -238,20 +325,27 @@ fn prepare_section(section: &Section, lang: Lang) -> PSection {
     let rows = section
         .rows
         .iter()
-        .map(|r| {
-            let weight = match r.style {
-                RowStyle::Normal => Weight::Regular,
-                RowStyle::Group | RowStyle::Total => Weight::Bold,
-            };
-            let indent = f32::from(r.indent) * INDENT_STEP;
+        .zip(ltr)
+        .map(|(r, ltr_cells)| {
+            let weight = row_weight(r.style);
+            let indent = row_indent(r);
             let cells = r
                 .cells
                 .iter()
+                .zip(ltr_cells)
                 .zip(&cols)
                 .zip(&indented)
-                .map(|((cell, &(_, w)), &ind)| {
-                    let max_w = text_width(w, if ind { indent } else { 0.0 });
-                    layout_cell(cell, weight, max_w, rtl)
+                .map(|(((cell, ltr_line), &(_, w)), &ind)| {
+                    let indent = if ind { indent } else { 0.0 };
+                    match ltr_line {
+                        Some(mut line) => {
+                            // Only when the page is too narrow for every
+                            // minimum: draw the cell smaller.
+                            line.shrink_to(w - 2.0 * CELL_PAD - indent, MIN_LTR_SIZE);
+                            vec![line]
+                        }
+                        None => layout_text_cell(cell, weight, text_width(w, indent), rtl),
+                    }
                 })
                 .collect();
             measured_row(cells, weight, indent, r.style == RowStyle::Total)
@@ -274,12 +368,21 @@ fn text_width(w: f32, indent: f32) -> f32 {
     (w - 2.0 * CELL_PAD - indent).max(MIN_TEXT_W)
 }
 
-fn layout_cell(cell: &Cell, weight: Weight, max_w: f32, rtl: bool) -> Vec<Line> {
+/// The one line of a money, code or date cell at the table size; `None`
+/// for the cells that wrap (text) or draw nothing (empty).
+fn layout_ltr_cell(cell: &Cell, weight: Weight) -> Option<Line> {
     match cell {
-        Cell::Empty => Vec::new(),
+        Cell::Empty | Cell::Text(_) => None,
+        Cell::Code(t) | Cell::Date(t) => Some(layout_ltr(t, weight, TABLE_SIZE)),
+        Cell::Money(v) => Some(layout_ltr(&format_money(*v), weight, TABLE_SIZE)),
+    }
+}
+
+/// The wrapped lines of a text cell (none for any other cell).
+fn layout_text_cell(cell: &Cell, weight: Weight, max_w: f32, rtl: bool) -> Vec<Line> {
+    match cell {
         Cell::Text(t) => wrap(t, weight, TABLE_SIZE, max_w, rtl, CELL_MAX_LINES),
-        Cell::Code(t) | Cell::Date(t) => vec![layout_ltr(t, weight, TABLE_SIZE)],
-        Cell::Money(v) => vec![layout_ltr(&format_money(*v), weight, TABLE_SIZE)],
+        _ => Vec::new(),
     }
 }
 
@@ -405,16 +508,9 @@ fn black_fill() -> Fill {
 
 /// Draw `line` with its left edge at `x` and baseline at `y`, runs in visual
 /// order left → right, one `draw_glyphs` call per run.
-fn draw_line(
-    surface: &mut Surface,
-    fonts: &Fonts,
-    line: &Line,
-    weight: Weight,
-    size: f32,
-    x: f32,
-    y: f32,
-) {
+fn draw_line(surface: &mut Surface, fonts: &Fonts, line: &Line, weight: Weight, x: f32, y: f32) {
     let font = fonts.get(weight);
+    let size = line.size;
     let mut cx = x;
     for run in &line.runs {
         let glyphs: Vec<KrillaGlyph> = run
@@ -466,7 +562,6 @@ fn draw_paragraph(
             fonts,
             line,
             weight,
-            size,
             x,
             top + lines_h(k, size) + baseline(size),
         );
@@ -506,20 +601,33 @@ fn hrule(surface: &mut Surface, y: f32, width: f32) {
     }
 }
 
-fn draw_row(surface: &mut Surface, fonts: &Fonts, s: &PSection, row: &PRow, rtl: bool, top: f32) {
-    for (ci, lines) in row.cells.iter().enumerate() {
+/// Every line of `row` with its column index, its line index inside the
+/// cell and the page x of its left edge.
+fn row_lines<'a>(
+    s: &'a PSection,
+    row: &'a PRow,
+    rtl: bool,
+) -> impl Iterator<Item = (usize, usize, f32, &'a Line)> + 'a {
+    row.cells.iter().enumerate().flat_map(move |(ci, lines)| {
         let (cx, cw) = s.cols[ci];
         let left = MARGIN + cx;
         let right = left + cw;
         let indent = if s.indented[ci] { row.indent } else { 0.0 };
-        for (k, line) in lines.iter().enumerate() {
-            let x = match (s.align[ci], rtl) {
+        let align = s.align[ci];
+        lines.iter().enumerate().map(move |(k, line)| {
+            let x = match (align, rtl) {
                 (Align::Right, _) | (Align::Start, true) => right - CELL_PAD - indent - line.width,
                 (Align::Start, false) => left + CELL_PAD + indent,
             };
-            let y = top + CELL_PAD + lines_h(k, TABLE_SIZE) + baseline(TABLE_SIZE);
-            draw_line(surface, fonts, line, row.weight, TABLE_SIZE, x, y);
-        }
+            (ci, k, x, line)
+        })
+    })
+}
+
+fn draw_row(surface: &mut Surface, fonts: &Fonts, s: &PSection, row: &PRow, rtl: bool, top: f32) {
+    for (_, k, x, line) in row_lines(s, row, rtl) {
+        let y = top + CELL_PAD + lines_h(k, TABLE_SIZE) + baseline(TABLE_SIZE);
+        draw_line(surface, fonts, line, row.weight, x, y);
     }
 }
 
@@ -561,15 +669,7 @@ fn draw(
         );
         let fy = PAGE_H - MARGIN - line_h(FOOTER_SIZE) + baseline(FOOTER_SIZE);
         let fx = MARGIN + (CONTENT_W - footer.width) / 2.0;
-        draw_line(
-            &mut surface,
-            &fonts,
-            &footer,
-            Weight::Regular,
-            FOOTER_SIZE,
-            fx,
-            fy,
-        );
+        draw_line(&mut surface, &fonts, &footer, Weight::Regular, fx, fy);
         surface.finish();
         page.finish();
     }
@@ -694,7 +794,7 @@ mod tests {
         let available = 500.0;
         let total_weight: f32 = s.columns.iter().map(|c| f32::from(c.weight)).sum();
         for lang in [Lang::Ar, Lang::En] {
-            let cols = column_layout(&s, lang, available);
+            let cols = column_layout(&s, lang, available, &[]);
             assert_eq!(cols.len(), s.columns.len());
             let sum: f32 = cols.iter().map(|&(_, w)| w).sum();
             assert!((sum - available).abs() < 0.01, "{lang:?} sum {sum}");
@@ -714,9 +814,9 @@ mod tests {
             assert!(min_x.abs() < 0.01 && (max_r - available).abs() < 0.01);
         }
         // Ar: first column is the rightmost one.
-        let ar = column_layout(&s, Lang::Ar, available);
+        let ar = column_layout(&s, Lang::Ar, available, &[]);
         assert!((ar[0].0 + ar[0].1 - available).abs() < 0.01);
-        let en = column_layout(&s, Lang::En, available);
+        let en = column_layout(&s, Lang::En, available, &[]);
         assert!(en[0].0.abs() < 0.01);
     }
 
@@ -944,6 +1044,331 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    // ---- LTR cells fit their columns ----
+
+    const EPS: f32 = 0.01;
+
+    fn plain(cells: Vec<Cell>, style: RowStyle, indent: u8) -> Row {
+        Row {
+            cells,
+            style,
+            indent,
+        }
+    }
+
+    /// Columns of the account statement / general ledger.
+    fn statement_like(rows: Vec<Row>) -> Section {
+        Section {
+            heading: Some("1100 — الصندوق".into()),
+            columns: vec![
+                col("التاريخ", ColumnKind::Date, 2),
+                col("القيد", ColumnKind::Code, 1),
+                col("البيان", ColumnKind::Text, 5),
+                col("مدين", ColumnKind::Money, 2),
+                col("دائن", ColumnKind::Money, 2),
+                col("الرصيد", ColumnKind::Money, 2),
+            ],
+            rows,
+        }
+    }
+
+    fn statement_row(entry: &str, debit: i64, credit: i64, balance: i64, style: RowStyle) -> Row {
+        plain(
+            vec![
+                Cell::Date("2026-03-05".into()),
+                Cell::Code(entry.into()),
+                Cell::Text("دفعة من العميل عن فاتورة INV-2026-0042".into()),
+                Cell::Money(debit),
+                Cell::Money(credit),
+                Cell::Money(balance),
+            ],
+            style,
+            0,
+        )
+    }
+
+    /// Statement rows with the amounts and entry ids of the review findings.
+    fn statement_extremes() -> Section {
+        statement_like(vec![
+            statement_row(
+                "1234567",
+                123_456_789_012,
+                -99_999_999_999,
+                i64::MIN,
+                RowStyle::Normal,
+            ),
+            statement_row("7654321", 999_999_999_999, 0, i64::MAX, RowStyle::Normal),
+            statement_row(
+                "1",
+                1_000_000_000_000,
+                1_000_000_000_000,
+                -5,
+                RowStyle::Normal,
+            ),
+            statement_row("9999999", i64::MIN, i64::MIN, i64::MIN, RowStyle::Total),
+        ])
+    }
+
+    /// The trial balance's columns (and the hierarchy tables' with `indent`).
+    fn trial_balance_like(rows: Vec<Row>) -> Section {
+        Section {
+            heading: None,
+            columns: vec![
+                col("الرمز", ColumnKind::Code, 1),
+                col("اسم الحساب", ColumnKind::Text, 4),
+                col("مدين", ColumnKind::Money, 2),
+                col("دائن", ColumnKind::Money, 2),
+            ],
+            rows,
+        }
+    }
+
+    fn tb_row(code: &str, debit: i64, credit: i64, style: RowStyle, indent: u8) -> Row {
+        plain(
+            vec![
+                Cell::Code(code.into()),
+                Cell::Text("الصندوق الرئيسي".into()),
+                Cell::Money(debit),
+                Cell::Money(credit),
+            ],
+            style,
+            indent,
+        )
+    }
+
+    fn trial_balance_extremes() -> Section {
+        trial_balance_like(vec![
+            tb_row("1100-حسن", i64::MAX, -123_456, RowStyle::Normal, 0),
+            tb_row("1-01-001-0001", 1_000_000_000_000, 0, RowStyle::Group, 8),
+            tb_row(&"9".repeat(32), i64::MIN, i64::MIN, RowStyle::Normal, 3),
+            tb_row(&"ح".repeat(32), i64::MAX, i64::MIN, RowStyle::Total, 8),
+        ])
+    }
+
+    fn is_ltr_cell(cell: &Cell) -> bool {
+        matches!(cell, Cell::Money(_) | Cell::Code(_) | Cell::Date(_))
+    }
+
+    /// Every line of a Money/Code/Date cell lies inside its column's padding
+    /// box, so it can never overdraw a neighbour or the page margin, and a
+    /// money cell draws its whole formatted value (sign included).
+    fn assert_ltr_cells_fit(d: &ReportDoc, lang: Lang) {
+        d.check().unwrap();
+        let p = prepare(d, lang);
+        for (si, (s, ps)) in d.sections.iter().zip(&p.sections).enumerate() {
+            let sum: f32 = ps.cols.iter().map(|c| c.1).sum();
+            assert!(
+                (sum - CONTENT_W).abs() < EPS,
+                "{lang:?} s{si}: widths {sum}"
+            );
+            for (ri, (row, prow)) in s.rows.iter().zip(&ps.rows).enumerate() {
+                for (ci, _, x, line) in row_lines(ps, prow, p.rtl) {
+                    let cell = &row.cells[ci];
+                    if !is_ltr_cell(cell) {
+                        continue;
+                    }
+                    let (cx, cw) = ps.cols[ci];
+                    let indent = if ps.indented[ci] { prow.indent } else { 0.0 };
+                    let (left, right) = (MARGIN + cx + CELL_PAD, MARGIN + cx + cw - CELL_PAD);
+                    let (left, right) = if p.rtl {
+                        (left, right - indent)
+                    } else {
+                        (left + indent, right)
+                    };
+                    assert!(
+                        x >= left - EPS && x + line.width <= right + EPS,
+                        "{lang:?} s{si} r{ri} c{ci} {cell:?}: line [{x}, {}] outside column [{left}, {right}]",
+                        x + line.width
+                    );
+                    if let Cell::Money(v) = cell {
+                        let drawn: String = line.runs.iter().map(|r| r.text.as_str()).collect();
+                        assert_eq!(drawn, format_money(*v), "{lang:?} s{si} r{ri} c{ci}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn statement_money_and_entry_cells_fit_their_columns() {
+        let d = doc(vec![statement_extremes()]);
+        for lang in [Lang::Ar, Lang::En] {
+            assert_ltr_cells_fit(&d, lang);
+        }
+    }
+
+    #[test]
+    fn trial_balance_code_and_money_cells_fit_their_columns() {
+        let d = doc(vec![trial_balance_extremes()]);
+        for lang in [Lang::Ar, Lang::En] {
+            assert_ltr_cells_fit(&d, lang);
+        }
+    }
+
+    #[test]
+    fn hierarchy_cells_fit_their_columns() {
+        let s = Section {
+            heading: Some("الأصول".into()),
+            columns: vec![
+                col("الرمز", ColumnKind::Code, 1),
+                col("اسم الحساب", ColumnKind::Text, 5),
+                col("المبلغ", ColumnKind::Money, 2),
+            ],
+            rows: vec![
+                plain(
+                    vec![
+                        Cell::Code("1-01-001-0001".into()),
+                        Cell::Text("حساب".into()),
+                        Cell::Money(i64::MIN),
+                    ],
+                    RowStyle::Group,
+                    8,
+                ),
+                plain(
+                    vec![
+                        Cell::Empty,
+                        Cell::Text("إجمالي".into()),
+                        Cell::Money(i64::MAX),
+                    ],
+                    RowStyle::Total,
+                    0,
+                ),
+            ],
+        };
+        let d = doc(vec![s]);
+        for lang in [Lang::Ar, Lang::En] {
+            assert_ltr_cells_fit(&d, lang);
+        }
+    }
+
+    /// The font size of every drawn Money/Code/Date line.
+    fn ltr_sizes(d: &ReportDoc, lang: Lang) -> Vec<f32> {
+        let p = prepare(d, lang);
+        let mut out = Vec::new();
+        for (s, ps) in d.sections.iter().zip(&p.sections) {
+            for (row, prow) in s.rows.iter().zip(&ps.rows) {
+                for (ci, _, _, line) in row_lines(ps, prow, p.rtl) {
+                    if is_ltr_cell(&row.cells[ci]) {
+                        out.push(line.size);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn large_real_values_keep_the_table_size() {
+        // Ten-billion-riyal amounts in every money column, 7-digit entry ids,
+        // a 13-character code: columns widen, nothing shrinks.
+        let big = 999_999_999_999; // 9,999,999,999.99
+        let statement = statement_like(vec![
+            statement_row("1234567", big, -big, -big, RowStyle::Normal),
+            statement_row("9999999", big, big, big, RowStyle::Total),
+        ]);
+        let tb = trial_balance_like(vec![
+            tb_row("1-01-001-0001", big, -big, RowStyle::Normal, 0),
+            tb_row("1100-حسن", big, big, RowStyle::Total, 0),
+        ]);
+        let d = doc(vec![statement, tb]);
+        for lang in [Lang::Ar, Lang::En] {
+            assert_ltr_cells_fit(&d, lang);
+            let sizes = ltr_sizes(&d, lang);
+            assert!(
+                sizes.iter().all(|&z| z == TABLE_SIZE),
+                "{lang:?}: {sizes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn report_extremes_fit_slightly_smaller() {
+        // The widest values the converters can produce: i64 amounts in every
+        // money column of a bold row, a 19-digit entry id, a 32-character
+        // Arabic code. They fit, drawn at most a little smaller.
+        let mut statement = statement_extremes();
+        statement.rows.push(statement_row(
+            &i64::MAX.to_string(),
+            i64::MIN,
+            i64::MIN,
+            i64::MIN,
+            RowStyle::Total,
+        ));
+        let d = doc(vec![statement, trial_balance_extremes()]);
+        for lang in [Lang::Ar, Lang::En] {
+            assert_ltr_cells_fit(&d, lang);
+            let sizes = ltr_sizes(&d, lang);
+            assert!(sizes.iter().all(|&z| z >= 8.0), "{lang:?}: {sizes:?}");
+        }
+    }
+
+    #[test]
+    fn too_many_wide_columns_shrink_the_cells_instead_of_overflowing() {
+        let mut columns = vec![col("البيان", ColumnKind::Text, 3)];
+        let mut cells = vec![Cell::Text("سطر".into())];
+        for _ in 0..6 {
+            columns.push(col("مبلغ", ColumnKind::Money, 1));
+            cells.push(Cell::Money(i64::MIN));
+        }
+        let s = Section {
+            heading: None,
+            columns,
+            rows: vec![plain(cells, RowStyle::Total, 0)],
+        };
+        let d = doc(vec![s]);
+        for lang in [Lang::Ar, Lang::En] {
+            assert_ltr_cells_fit(&d, lang);
+            let sizes = ltr_sizes(&d, lang);
+            assert!(
+                sizes.iter().all(|z| (MIN_LTR_SIZE..TABLE_SIZE).contains(z)),
+                "{lang:?}: {sizes:?}"
+            );
+            // The text column keeps the room it needs.
+            let p = prepare(&d, lang);
+            assert!(p.sections[0].cols[0].1 >= 2.0 * CELL_PAD + MIN_TEXT_W - EPS);
+        }
+    }
+
+    #[test]
+    fn column_minimums_take_width_from_the_other_columns() {
+        let s = section("x", 0); // weights 1, 3, 1, 2
+        // Column 0 needs 150 instead of its share of 500 / 7.
+        let cols = column_layout(&s, Lang::En, 500.0, &[150.0, 0.0, 0.0, 0.0]);
+        assert!((cols[0].1 - 150.0).abs() < EPS);
+        let rest = 350.0;
+        for (i, w) in [(1, 3.0), (2, 1.0), (3, 2.0)] {
+            assert!((cols[i].1 - rest * w / 6.0).abs() < EPS, "{cols:?}");
+        }
+        // A minimum below the share changes nothing.
+        let plain = column_layout(&s, Lang::En, 500.0, &[]);
+        assert_eq!(column_layout(&s, Lang::En, 500.0, &[10.0; 4]), plain);
+        // Fixing one column can push another below its minimum in turn.
+        let cols = column_layout(&s, Lang::Ar, 500.0, &[300.0, 0.0, 60.0, 0.0]);
+        assert!((cols[0].1 - 300.0).abs() < EPS && (cols[2].1 - 60.0).abs() < EPS);
+        assert!((cols.iter().map(|c| c.1).sum::<f32>() - 500.0).abs() < EPS);
+        // Minimums above the width: the text column keeps its own, the others
+        // share the rest by their minimums.
+        let cols = column_layout(&s, Lang::En, 500.0, &[400.0, 100.0, 200.0, 0.0]);
+        assert!((cols[1].1 - 100.0).abs() < EPS);
+        assert!((cols[0].1 - 400.0 * 400.0 / 600.0).abs() < EPS, "{cols:?}");
+        assert!((cols[2].1 - 200.0 * 400.0 / 600.0).abs() < EPS);
+        assert!((cols.iter().map(|c| c.1).sum::<f32>() - 500.0).abs() < EPS);
+    }
+
+    #[test]
+    fn ordinary_tables_keep_their_proportional_columns() {
+        // Nothing is too wide: the weights alone decide the widths.
+        let d = doc(vec![section("القيود", 20)]);
+        for lang in [Lang::Ar, Lang::En] {
+            let p = prepare(&d, lang);
+            assert_eq!(
+                p.sections[0].cols,
+                column_layout(&d.sections[0], lang, CONTENT_W, &[0.0; 4])
+            );
+            assert_ltr_cells_fit(&d, lang);
         }
     }
 

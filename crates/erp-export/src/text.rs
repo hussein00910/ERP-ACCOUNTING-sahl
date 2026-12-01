@@ -87,18 +87,21 @@ pub(crate) struct Run {
     pub glyphs: Vec<Glyph>,
 }
 
-/// A laid-out line: `runs` in visual order left→right, `width` in points.
+/// A laid-out line: `runs` in visual order left→right, `width` in points at
+/// font `size` (points).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Line {
     pub runs: Vec<Run>,
     pub width: f32,
+    pub size: f32,
 }
 
 impl Line {
-    fn empty() -> Self {
+    fn empty(size: f32) -> Self {
         Line {
             runs: Vec::new(),
             width: 0.0,
+            size,
         }
     }
 
@@ -108,7 +111,21 @@ impl Line {
             .flat_map(|r| &r.glyphs)
             .map(|g| g.advance * size)
             .sum();
-        Line { runs, width }
+        Line { runs, width, size }
+    }
+
+    /// Scale the font down so the line is at most `max_width` wide, but not
+    /// below `min_size`. Glyph metrics are in em, so only the size and the
+    /// width change.
+    pub(crate) fn shrink_to(&mut self, max_width: f32, min_size: f32) {
+        if self.width <= max_width || self.width <= 0.0 {
+            return;
+        }
+        let size = (self.size * max_width.max(0.0) / self.width).max(min_size);
+        if size < self.size {
+            self.width *= size / self.size;
+            self.size = size;
+        }
     }
 }
 
@@ -262,7 +279,7 @@ fn push_runs(
 pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: bool) -> Line {
     let text = sanitize(text);
     if text.is_empty() {
-        return Line::empty();
+        return Line::empty(size);
     }
     let level = if rtl_paragraph {
         Level::rtl()
@@ -292,7 +309,7 @@ pub(crate) fn layout_line(text: &str, weight: Weight, size: f32, rtl_paragraph: 
 pub(crate) fn layout_ltr(text: &str, weight: Weight, size: f32) -> Line {
     let text = sanitize(text);
     if text.is_empty() {
-        return Line::empty();
+        return Line::empty(size);
     }
     Line::from_runs(vec![shape(&text, weight, false)], size)
 }
