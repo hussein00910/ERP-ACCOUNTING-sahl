@@ -740,18 +740,24 @@ fn financial_section(
 /// Inserts `entries` balanced two-line entries (1100/4100, 1.00 each) dated
 /// 2026-02-10 directly (the API would take minutes).
 async fn fill(pool: &PgPool, entries: i64) {
+    fill_with_memo(pool, entries, None).await;
+}
+
+/// [`fill`], every line with `memo`.
+async fn fill_with_memo(pool: &PgPool, entries: i64, memo: Option<&str>) {
     sqlx::query(
         "WITH e AS (
              INSERT INTO journal_entries (entry_date, branch_id, created_by)
              SELECT '2026-02-10', 1, (SELECT id FROM users LIMIT 1)
              FROM generate_series(1, $1) RETURNING id)
          INSERT INTO journal_lines
-             (entry_id, line_no, account_id, debit_halalas, credit_halalas)
-         SELECT e.id, 1, (SELECT id FROM accounts WHERE code = '1100'), 100, 0 FROM e
+             (entry_id, line_no, account_id, debit_halalas, credit_halalas, memo)
+         SELECT e.id, 1, (SELECT id FROM accounts WHERE code = '1100'), 100, 0, $2 FROM e
          UNION ALL
-         SELECT e.id, 2, (SELECT id FROM accounts WHERE code = '4100'), 0, 100 FROM e",
+         SELECT e.id, 2, (SELECT id FROM accounts WHERE code = '4100'), 0, 100, $2 FROM e",
     )
     .bind(entries)
+    .bind(memo)
     .execute(pool)
     .await
     .unwrap();
@@ -1433,4 +1439,32 @@ async fn a_chart_nested_deeper_than_the_page_still_exports(pool: PgPool) {
     let (status, _, pdf) = get_raw(&s, &format!("{uri}&format=pdf")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(pdf.starts_with(b"%PDF-"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn pdf_over_the_layout_budget_is_422_without_audit(pool: PgPool) {
+    let s = setup(&pool).await;
+    // 10,000 entries are 20,000 lines, within the row cap; with 500-character
+    // memos (the longest allowed) the PDF is over the layout budget of
+    // erp_export, while the workbook is still built.
+    fill_with_memo(&pool, 10_000, Some(&"ق".repeat(500))).await;
+
+    let ledger = format!("/reports/general-ledger?{LEDGER_WINDOW}");
+    let statement = format!("/reports/account-statement?account=1100&{LEDGER_WINDOW}");
+    for uri in [&ledger, &statement] {
+        let started = std::time::Instant::now();
+        let (status, body) = get_json(&s, &format!("{uri}&format=pdf")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {body}");
+        assert_eq!(body["code"], "too_many_rows", "{uri}");
+        // Refused before any layout (rendering it took minutes).
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "{uri}"
+        );
+    }
+    assert_eq!(count_audit(&pool, "report.export").await, 0);
+
+    let (status, headers, _) = get_raw(&s, &format!("{ledger}&format=xlsx")).await;
+    assert_download(status, &headers, XLSX, "general-ledger-2026-03-31.xlsx");
+    assert_eq!(count_audit(&pool, "report.export").await, 1);
 }

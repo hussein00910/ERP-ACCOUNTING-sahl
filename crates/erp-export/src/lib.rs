@@ -15,5 +15,5 @@ mod xlsx;
 pub use doc::{Cell, Column, ColumnKind, Lang, MAX_INDENT, ReportDoc, Row, RowStyle, Section};
 pub use error::ExportError;
 pub use format::format_money;
-pub use pdf::render_pdf;
+pub use pdf::{MAX_PDF_TEXT_CHARS, render_pdf};
 pub use xlsx::render_xlsx;

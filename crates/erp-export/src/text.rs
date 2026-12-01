@@ -7,7 +7,11 @@
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use rustybuzz::{Direction, Face, UnicodeBuffer};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rustybuzz::{Direction, Face, Script, ShapePlan, UnicodeBuffer, script};
 use unicode_bidi::{BidiInfo, Level};
 
 static REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/IBMPlexSansArabic-Regular.ttf");
@@ -129,9 +133,34 @@ impl Line {
     }
 }
 
+/// The shaping plan for `weight`, `dir` and `script` (`UNKNOWN`: the buffer
+/// guessed no script), built once per thread. Building a plan is far more
+/// expensive than shaping a short run, and every run of a report would
+/// otherwise build its own. The plan is the one [`rustybuzz::shape`] builds
+/// for such a buffer (no language, no features), so the glyphs are the same.
+fn shape_plan(weight: Weight, dir: Direction, script: Script) -> Rc<ShapePlan> {
+    thread_local! {
+        static PLANS: RefCell<HashMap<(bool, bool, Script), Rc<ShapePlan>>> =
+            RefCell::new(HashMap::new());
+    }
+    let key = (
+        weight == Weight::Bold,
+        dir == Direction::RightToLeft,
+        script,
+    );
+    PLANS.with(|plans| {
+        Rc::clone(plans.borrow_mut().entry(key).or_insert_with(|| {
+            let script = (script != script::UNKNOWN).then_some(script);
+            Rc::new(ShapePlan::new(face(weight), dir, script, None, &[]))
+        }))
+    })
+}
+
 /// Shape one directional run with rustybuzz. Glyph byte ranges are
 /// relative to `text`; a character the font lacks yields glyph 0.
 fn shape(text: &str, weight: Weight, rtl: bool) -> Run {
+    #[cfg(test)]
+    tests::SHAPED_BYTES.with(|n| n.set(n.get() + text.len()));
     let face = face(weight);
     let upem = (face.units_per_em() as f32).max(1.0);
     let dir = if rtl {
@@ -144,7 +173,8 @@ fn shape(text: &str, weight: Weight, rtl: bool) -> Run {
     buf.set_direction(dir);
     buf.guess_segment_properties();
     buf.set_direction(dir);
-    let out = rustybuzz::shape(face, &[], buf);
+    let plan = shape_plan(weight, dir, buf.script());
+    let out = rustybuzz::shape_with_plan(face, &plan, buf);
     let infos = out.glyph_infos();
     let positions = out.glyph_positions();
 
@@ -355,72 +385,187 @@ fn pop_cluster(s: &mut String) {
     }
 }
 
-/// The text of each wrapped line (logical order). See [`wrap`].
-fn wrap_texts(
+/// Width in points of `text` laid out on its own (as [`layout_line`]).
+fn measure(text: &str, weight: Weight, size: f32, rtl_paragraph: bool) -> f32 {
+    layout_line(text, weight, size, rtl_paragraph).width
+}
+
+/// Width in points of one space at `size`.
+fn space_width(weight: Weight, size: f32) -> f32 {
+    shape(" ", weight, false)
+        .glyphs
+        .iter()
+        .map(|g| g.advance * size)
+        .sum()
+}
+
+/// Cut `word`, which is wider than `max_width`, into pieces between
+/// characters (never before a combining mark): every piece but the last is
+/// the longest that fits `max_width` (or one cluster, so a cut always makes
+/// progress); the last piece is whatever remains. Each piece comes with its
+/// laid-out line.
+///
+/// The word is shaped once to estimate piece widths from its glyph
+/// advances; each estimate is then checked by laying out the piece itself
+/// (joining forms change at a cut) and moved one break point at a time until
+/// it is exact, so the work stays proportional to the word's length.
+fn split_word(
+    word: &str,
+    weight: Weight,
+    size: f32,
+    max_width: f32,
+    rtl_paragraph: bool,
+) -> Vec<(&str, Line)> {
+    let breaks: Vec<usize> = break_points(word).chain([word.len()]).collect();
+    // (byte offset where a glyph's cluster starts, its advance in points)
+    let mut glyphs: Vec<(usize, f32)> = shape(word, weight, false)
+        .glyphs
+        .iter()
+        .map(|g| (g.range.start, g.advance * size))
+        .collect();
+    glyphs.sort_by_key(|&(start, _)| start);
+    let layout = |from: usize, to: usize| layout_line(&word[from..to], weight, size, rtl_paragraph);
+
+    let mut pieces = Vec::new();
+    let mut from = 0; // byte offset where the current piece starts
+    let mut next = 0; // index of the first break point after `from`
+    let mut glyph = 0; // first glyph at or after `from`
+    while from < word.len() {
+        // Estimate: the last break point whose glyph advances still fit.
+        let mut width = 0.0;
+        let mut g = glyph;
+        let mut i = next;
+        for (k, &bp) in breaks.iter().enumerate().skip(next) {
+            while g < glyphs.len() && glyphs[g].0 < bp {
+                width += glyphs[g].1;
+                g += 1;
+            }
+            if width > max_width {
+                break;
+            }
+            i = k;
+        }
+        // Check it, and move it until it is the last break point that fits.
+        let mut line = layout(from, breaks[i]);
+        if line.width <= max_width {
+            while i + 1 < breaks.len() {
+                let longer = layout(from, breaks[i + 1]);
+                if longer.width > max_width {
+                    break;
+                }
+                i += 1;
+                line = longer;
+            }
+        } else {
+            while i > next {
+                i -= 1;
+                line = layout(from, breaks[i]);
+                if line.width <= max_width {
+                    break;
+                }
+            }
+        }
+        pieces.push((&word[from..breaks[i]], line));
+        from = breaks[i];
+        next = i + 1;
+        while glyph < glyphs.len() && glyphs[glyph].0 < from {
+            glyph += 1;
+        }
+    }
+    pieces
+}
+
+/// One wrapped line: its text (logical order) and, when the wrapper already
+/// laid it out to measure it, that layout.
+struct Wrapped {
+    text: String,
+    line: Option<Line>,
+}
+
+/// The lines of [`wrap`].
+///
+/// Every word is laid out once and line widths are sums of word widths and
+/// spaces (a space breaks Arabic joining, so a word's glyphs do not depend
+/// on its neighbours); only a word wider than a line is cut, see
+/// [`split_word`]. The work is proportional to the length of the text.
+fn wrap_parts(
     text: &str,
     weight: Weight,
     size: f32,
     max_width: f32,
     rtl_paragraph: bool,
     max_lines: usize,
-) -> Vec<String> {
+) -> Vec<Wrapped> {
     let clean = sanitize(text);
     if clean.is_empty() {
-        return vec![String::new()];
+        return vec![Wrapped {
+            text: String::new(),
+            line: None,
+        }];
     }
     let max_lines = max_lines.max(1);
-    let fits = |s: &str| layout_line(s, weight, size, rtl_paragraph).width <= max_width;
+    let space = space_width(weight, size);
 
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<Wrapped> = Vec::new();
     let mut cur = String::new();
+    let mut cur_w = 0.0;
+    // The layout of `cur` while it is exactly the last piece of a split word.
+    let mut cur_line: Option<Line> = None;
     for word in clean.split(' ') {
         if lines.len() > max_lines {
             break;
         }
-        let candidate = if cur.is_empty() {
-            word.to_string()
-        } else {
-            format!("{cur} {word}")
-        };
-        if fits(&candidate) {
-            cur = candidate;
+        let word_w = measure(word, weight, size, rtl_paragraph);
+        if !cur.is_empty() && cur_w + space + word_w <= max_width {
+            cur.push(' ');
+            cur.push_str(word);
+            cur_w += space + word_w;
+            cur_line = None;
             continue;
         }
         if !cur.is_empty() {
-            lines.push(std::mem::take(&mut cur));
+            lines.push(Wrapped {
+                text: std::mem::take(&mut cur),
+                line: cur_line.take(),
+            });
         }
-        // The word alone may still be too wide: split it between characters.
-        let mut rest = word;
-        while !fits(rest) && lines.len() <= max_lines {
-            let mut cut = None;
-            for bp in break_points(rest) {
-                if fits(&rest[..bp]) {
-                    cut = Some(bp);
-                } else {
-                    // Always make progress, even if one cluster overflows.
-                    cut.get_or_insert(bp);
-                    break;
-                }
-            }
-            let Some(cut) = cut else { break };
-            lines.push(rest[..cut].to_string());
-            rest = &rest[cut..];
+        if word_w <= max_width {
+            cur.push_str(word);
+            cur_w = word_w;
+            continue;
         }
-        cur = rest.to_string();
+        // The word alone is too wide: split it between characters.
+        let mut pieces = split_word(word, weight, size, max_width, rtl_paragraph);
+        if let Some((last, last_line)) = pieces.pop() {
+            lines.extend(pieces.into_iter().map(|(piece, line)| Wrapped {
+                text: piece.to_string(),
+                line: Some(line),
+            }));
+            cur.push_str(last);
+            cur_w = last_line.width;
+            cur_line = Some(last_line);
+        }
     }
     if !cur.is_empty() {
-        lines.push(cur);
+        lines.push(Wrapped {
+            text: cur,
+            line: cur_line,
+        });
     }
 
     if lines.len() > max_lines {
         lines.truncate(max_lines);
-        let mut base = lines.pop().unwrap_or_default();
+        let mut base = lines.pop().map(|w| w.text).unwrap_or_default();
         loop {
             let trimmed_len = base.trim_end().len();
             base.truncate(trimmed_len);
             let candidate = format!("{base}…");
-            if base.is_empty() || fits(&candidate) {
-                lines.push(candidate);
+            let line = layout_line(&candidate, weight, size, rtl_paragraph);
+            if base.is_empty() || line.width <= max_width {
+                lines.push(Wrapped {
+                    text: candidate,
+                    line: Some(line),
+                });
                 break;
             }
             pop_cluster(&mut base);
@@ -442,9 +587,12 @@ pub(crate) fn wrap(
     rtl_paragraph: bool,
     max_lines: usize,
 ) -> Vec<Line> {
-    wrap_texts(text, weight, size, max_width, rtl_paragraph, max_lines)
-        .iter()
-        .map(|t| layout_line(t, weight, size, rtl_paragraph))
+    wrap_parts(text, weight, size, max_width, rtl_paragraph, max_lines)
+        .into_iter()
+        .map(|w| {
+            w.line
+                .unwrap_or_else(|| layout_line(&w.text, weight, size, rtl_paragraph))
+        })
         .collect()
 }
 
@@ -453,6 +601,118 @@ mod tests {
     use super::*;
 
     const EPS: f32 = 0.01;
+
+    thread_local! {
+        /// Bytes of text shaped on this thread (tests measure layout work).
+        pub(super) static SHAPED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The text of each line of [`wrap`].
+    fn wrap_texts(
+        text: &str,
+        weight: Weight,
+        size: f32,
+        max_width: f32,
+        rtl: bool,
+        max_lines: usize,
+    ) -> Vec<String> {
+        wrap_parts(text, weight, size, max_width, rtl, max_lines)
+            .into_iter()
+            .map(|w| w.text)
+            .collect()
+    }
+
+    /// Bytes of text shaped while `f` runs.
+    fn shaped_bytes(f: impl FnOnce()) -> usize {
+        let before = SHAPED_BYTES.with(std::cell::Cell::get);
+        f();
+        SHAPED_BYTES.with(std::cell::Cell::get) - before
+    }
+
+    #[test]
+    fn a_line_is_as_wide_as_its_words_and_spaces() {
+        // What wrap relies on to add up widths instead of laying out every
+        // candidate line: exact for Arabic text with numbers and marks.
+        let exact = [
+            arabic_memo(),
+            "دفعة INV-2026-0042 بمبلغ -1,234.50 (نقدًا) بتاريخ 2026-03-05 لا لأ".into(),
+            "مُحَاسَبَةٌ \u{1F600} 漢字 test ﻻ ـــ ، ؛ ؟ 12:30 05/01/2026".into(),
+        ];
+        // Kerning across a direction change (Latin punctuation in an Arabic
+        // paragraph) makes the sum differ by a fraction of a point per word.
+        let close = "Total — الأصول: Trial balance, AV Te «quoted» \"Paid\" (Ref) T, Y. F. «T»";
+        let gap = |text: &str, weight: Weight, rtl: bool| {
+            let words: Vec<&str> = text.split(' ').collect();
+            let sum: f32 = words
+                .iter()
+                .map(|w| measure(w, weight, 9.0, rtl))
+                .sum::<f32>()
+                + space_width(weight, 9.0) * (words.len() - 1) as f32;
+            (sum - measure(text, weight, 9.0, rtl)).abs()
+        };
+        for weight in [Weight::Regular, Weight::Bold] {
+            for rtl in [true, false] {
+                for text in &exact {
+                    assert!(
+                        gap(text, weight, rtl) < EPS,
+                        "{weight:?} rtl={rtl}: {text:?}"
+                    );
+                }
+                let words = close.split(' ').count() as f32;
+                assert!(
+                    gap(close, weight, rtl) < 0.3 * words,
+                    "{weight:?} rtl={rtl}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_mixed_punctuation_stays_inside_the_cell_padding() {
+        let text =
+            "Total — الأصول: Trial balance, AV Te «quoted» \"Paid\" (Ref) T, Y. F. «T» ".repeat(6);
+        for width in [40.0, 90.0, 200.0] {
+            for rtl in [true, false] {
+                for line in wrap(&text, Weight::Bold, 9.0, width, rtl, usize::MAX) {
+                    // Less than the 3pt cell padding of the PDF tables.
+                    assert!(line.width <= width + 1.0, "{} > {width}", line.width);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapping_shapes_each_byte_a_bounded_number_of_times() {
+        let spaced: String = "دفعة من العميل محمد عن فاتورة رقم 1234 بتاريخ 2026-03-05 "
+            .repeat(9)
+            .chars()
+            .take(500)
+            .collect();
+        let cases = [
+            ("ق".repeat(500), true),
+            ("x".repeat(500), false),
+            ("ب".repeat(250) + &"x".repeat(250), true),
+            ("مُحَاسَبَةٌ".repeat(40), true),
+            (arabic_memo(), true),
+            (spaced.clone(), true),
+            (spaced, false),
+        ];
+        for (text, rtl) in cases {
+            for width in [30.0, 60.0, 180.0] {
+                let n = shaped_bytes(|| {
+                    wrap(&text, Weight::Regular, 9.0, width, rtl, usize::MAX);
+                });
+                // About 4x for an unbroken word (shaped once whole, each
+                // piece checked and kept), 2x for words; it was over 40x.
+                assert!(
+                    n <= 6 * text.len(),
+                    "{width}pt: {n} bytes shaped for {} bytes of {:?}…",
+                    text.len(),
+                    text.chars().take(12).collect::<String>()
+                );
+            }
+        }
+    }
 
     // ---- sanitize ----
 

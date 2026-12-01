@@ -105,15 +105,57 @@ struct Prepared {
     sections: Vec<PSection>,
 }
 
+/// Most characters of text one PDF lays out: the title, the metadata, the
+/// headings and column headers and every text, code and date cell (amounts,
+/// at most 26 characters each, are not counted). Layout work grows with the
+/// text, so this bounds the time and memory one render takes: a 20,000-row
+/// ledger with 120-character memos is about 2.7 million characters, the same
+/// rows with 500-character memos (minutes of layout) are refused at once.
+pub const MAX_PDF_TEXT_CHARS: usize = 5_000_000;
+
 /// Render `doc` as an A4 PDF in `lang`.
 ///
 /// Returns [`ExportError::Invalid`] if the document fails
-/// [`ReportDoc::check`], [`ExportError::Render`] if PDF serialization fails.
+/// [`ReportDoc::check`], [`ExportError::TooLarge`] if it has more than
+/// [`MAX_PDF_TEXT_CHARS`] characters of text (checked before any layout),
+/// [`ExportError::Render`] if PDF serialization fails.
 pub fn render_pdf(doc: &ReportDoc, lang: Lang) -> Result<Vec<u8>, ExportError> {
     doc.check()?;
+    check_text_budget(doc, MAX_PDF_TEXT_CHARS)?;
     let prepared = prepare(doc, lang);
     let pages = paginate(&prepared);
     draw(&prepared, &pages, &doc.title, lang)
+}
+
+/// [`ExportError::TooLarge`] if `doc` has more than `limit` characters of
+/// text to lay out (see [`MAX_PDF_TEXT_CHARS`]). Stops counting at the limit.
+fn check_text_budget(doc: &ReportDoc, limit: usize) -> Result<(), ExportError> {
+    let meta = doc.meta.iter().flat_map(|(l, v)| [l.as_str(), v.as_str()]);
+    let sections = doc.sections.iter().flat_map(|s| {
+        let headers = s.columns.iter().map(|c| c.header.as_str());
+        let cells = s
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .filter_map(|c| match c {
+                Cell::Text(t) | Cell::Code(t) | Cell::Date(t) => Some(t.as_str()),
+                Cell::Empty | Cell::Money(_) => None,
+            });
+        s.heading.as_deref().into_iter().chain(headers).chain(cells)
+    });
+    let mut total = 0usize;
+    for text in std::iter::once(doc.title.as_str())
+        .chain(meta)
+        .chain(sections)
+    {
+        total = total.saturating_add(text.chars().count());
+        if total > limit {
+            return Err(ExportError::TooLarge(format!(
+                "more than {limit} characters of text to lay out"
+            )));
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1375,6 +1417,101 @@ mod tests {
             );
             assert_ltr_cells_fit(&d, lang);
         }
+    }
+
+    // ---- work budget ----
+
+    fn memo_statement(rows: usize, memo: &str) -> ReportDoc {
+        let rows = (0..rows)
+            .map(|i| {
+                plain(
+                    vec![
+                        Cell::Date("2026-03-05".into()),
+                        Cell::Code(i.to_string()),
+                        Cell::Text(memo.into()),
+                        Cell::Money(i as i64 * 100),
+                        Cell::Money(0),
+                        Cell::Money(i as i64 * 101),
+                    ],
+                    RowStyle::Normal,
+                    0,
+                )
+            })
+            .collect();
+        doc(vec![statement_like(rows)])
+    }
+
+    #[test]
+    fn a_huge_statement_is_refused_quickly() {
+        // 20,000 rows (the server's row cap) of 500-character memos without
+        // a space took minutes to lay out; it is refused before any layout.
+        for memo in ["ق".repeat(500), "x".repeat(500), "كلمة ".repeat(100)] {
+            let d = memo_statement(20_000, &memo);
+            let started = std::time::Instant::now();
+            let result = render_pdf(&d, Lang::Ar);
+            let took = started.elapsed();
+            assert!(
+                matches!(result, Err(ExportError::TooLarge(_))),
+                "{:?}",
+                result.map(|pdf| pdf.len())
+            );
+            assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_20000_row_ledger_is_within_the_budget() {
+        let memo: String = "سداد فاتورة الكهرباء لشهر مارس Electricity bill INV-2026-0042 "
+            .chars()
+            .cycle()
+            .take(120)
+            .collect();
+        let d = memo_statement(20_000, &memo);
+        assert!(check_text_budget(&d, MAX_PDF_TEXT_CHARS).is_ok());
+        // ... with room to spare.
+        assert!(check_text_budget(&d, MAX_PDF_TEXT_CHARS / 3 * 2).is_ok());
+    }
+
+    #[test]
+    fn the_budget_counts_every_text_the_pdf_lays_out() {
+        let mut d = doc(vec![section("قسم", 2)]);
+        d.sections[0].rows[0].cells[3] = Cell::Money(i64::MIN); // not counted
+        let count = |d: &ReportDoc| {
+            let mut n = 0;
+            while check_text_budget(d, n).is_err() {
+                n += 1;
+            }
+            n
+        };
+        let base = count(&d);
+        // title + meta + heading + headers + code, text and date cells
+        let expect = "ميزان المراجعة".chars().count()
+            + d.meta
+                .iter()
+                .map(|(l, v)| l.chars().count() + v.chars().count())
+                .sum::<usize>()
+            + "قسم".chars().count()
+            + d.sections[0]
+                .columns
+                .iter()
+                .map(|c| c.header.chars().count())
+                .sum::<usize>()
+            + d.sections[0]
+                .rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .map(|c| match c {
+                    Cell::Text(t) | Cell::Code(t) | Cell::Date(t) => t.chars().count(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+        assert_eq!(base, expect);
+        assert!(matches!(
+            check_text_budget(&d, base - 1),
+            Err(ExportError::TooLarge(_))
+        ));
+        d.sections[0].rows[1].cells[1] = Cell::Text("ab".into());
+        assert!(count(&d) < base);
     }
 
     // ---- code and date cells ----

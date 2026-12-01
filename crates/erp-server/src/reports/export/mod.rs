@@ -9,8 +9,9 @@
 //! JSON exactly as before and hands it to [`respond`]: JSON goes back as is,
 //! a file is built from that same JSON (read strictly: a missing or mistyped
 //! field is a 500, never an empty cell), rendered on the blocking pool and
-//! audited as `report.export` before it is returned. JSON requests and
-//! failed requests write no audit row.
+//! audited as `report.export` before it is returned. A PDF with more text
+//! than [`erp_export::MAX_PDF_TEXT_CHARS`] is refused before layout as
+//! `too_many_rows`. JSON requests and failed requests write no audit row.
 
 use axum::{
     Json,
@@ -206,10 +207,7 @@ pub(super) async fn respond(
 
     let bytes = run_limited(&EXPORT_PERMITS, move || render(&doc, lang))
         .await?
-        .map_err(|err| {
-            tracing::error!(error = %err, report = report.slug(), "report rendering failed");
-            ApiError::Internal
-        })?;
+        .map_err(|err| render_failure(&err, report))?;
 
     audit_committed(
         &state.pool,
@@ -238,6 +236,19 @@ pub(super) async fn respond(
         bytes,
     )
         .into_response())
+}
+
+/// The answer to a failed render: a report with more text than a PDF may
+/// lay out is the client's `too_many_rows` (narrow the dates or the
+/// accounts), anything else a logged 500.
+fn render_failure(err: &ExportError, report: Report) -> ApiError {
+    match err {
+        ExportError::TooLarge(_) => ApiError::Unprocessable("too_many_rows"),
+        ExportError::Invalid(_) | ExportError::Render(_) => {
+            tracing::error!(error = %err, report = report.slug(), "report rendering failed");
+            ApiError::Internal
+        }
+    }
 }
 
 fn lang_name(lang: Lang) -> &'static str {
@@ -344,6 +355,23 @@ mod tests {
         assert_eq!(Report::GeneralLedger.slug(), "general-ledger");
         assert_eq!(Report::IncomeStatement.slug(), "income-statement");
         assert_eq!(Report::BalanceSheet.slug(), "balance-sheet");
+    }
+
+    #[test]
+    fn a_document_too_large_to_render_is_too_many_rows() {
+        assert!(matches!(
+            render_failure(&ExportError::TooLarge("x".into()), Report::GeneralLedger),
+            ApiError::Unprocessable("too_many_rows")
+        ));
+        for err in [
+            ExportError::Invalid("x".into()),
+            ExportError::Render("x".into()),
+        ] {
+            assert!(matches!(
+                render_failure(&err, Report::TrialBalance),
+                ApiError::Internal
+            ));
+        }
     }
 
     #[test]

@@ -9,6 +9,9 @@ pub enum ExportError {
     Invalid(String),
     /// A renderer failed to produce its output.
     Render(String),
+    /// The document needs more layout work than a renderer allows (too many
+    /// wrapped lines): the caller should ask for a smaller report.
+    TooLarge(String),
 }
 
 impl fmt::Display for ExportError {
@@ -16,6 +19,7 @@ impl fmt::Display for ExportError {
         match self {
             ExportError::Invalid(msg) => write!(f, "invalid report document: {msg}"),
             ExportError::Render(msg) => write!(f, "render failed: {msg}"),
+            ExportError::TooLarge(msg) => write!(f, "report too large to render: {msg}"),
         }
     }
 }
