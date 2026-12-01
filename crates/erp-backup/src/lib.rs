@@ -17,8 +17,8 @@ mod retention;
 mod test_support;
 
 pub use backup::{
-    BackupConfig, BackupReport, OffsiteStatus, VerifyReport, restore_archive, run_backup,
-    sweep_temp, verify_archive,
+    BackupConfig, BackupReport, OffsiteStatus, VerifyReport, check_recipient, restore_archive,
+    run_backup, sweep_temp, verify_archive,
 };
 pub use crypto::{decrypt_file, encrypt_file, generate_identity, sha256_file};
 pub use error::{BackupError, Result};

@@ -22,7 +22,11 @@ use erp_backup::{
 };
 use erp_server::{
     AppState,
-    backup::{BackupHandle, BackupSettings, sweep_stale},
+    backup::{
+        BackupHandle, BackupSettings,
+        schedule::{Schedule, startup_sweep, tick},
+        sweep_stale,
+    },
     router, router_with,
 };
 use serde_json::Value;
@@ -103,11 +107,14 @@ impl Fx {
         }
     }
 
-    fn app(&self, pool: &PgPool) -> Router {
-        let handle = BackupHandle::new(BackupSettings {
+    fn handle(&self) -> BackupHandle {
+        BackupHandle::new(BackupSettings {
             config: self.cfg.clone(),
-        });
-        router_with(AppState { pool: pool.clone() }, handle)
+        })
+    }
+
+    fn app(&self, pool: &PgPool) -> Router {
+        router_with(AppState { pool: pool.clone() }, self.handle())
     }
 
     /// The raw body never carries a path, the recipient or the database name.
@@ -552,4 +559,244 @@ async fn healthy_means_the_newest_finished_run_succeeded_recently_and_was_copied
     insert_finished(&pool, "failed", None, 0).await;
     assert!(!healthy(&with_offsite, &token).await);
     assert!(!healthy(&local_only, &token).await);
+}
+
+// ---- the scheduler -------------------------------------------------------
+
+/// The database clock, as unix seconds.
+async fn db_now(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT floor(extract(epoch FROM now()))::bigint")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A schedule (UTC) whose latest slot started `secs_ago` seconds ago.
+async fn slot_started(pool: &PgPool, secs_ago: i64) -> Schedule {
+    Schedule {
+        time_of_day_secs: u32::try_from((db_now(pool).await - secs_ago).rem_euclid(86_400))
+            .unwrap(),
+        utc_offset_secs: 0,
+    }
+}
+
+/// A run that started `secs_ago` seconds ago and, unless `running`, finished
+/// then as well.
+async fn insert_run(pool: &PgPool, status: &str, secs_ago: i32) {
+    let succeeded = status == "succeeded";
+    sqlx::query(
+        "INSERT INTO backup_runs (trigger, status, started_at, finished_at, file_name,
+                                  size_bytes, sha256, offsite_status, error)
+         VALUES ('scheduled', $1, now() - make_interval(secs => $2),
+                 CASE WHEN $1 = 'running' THEN NULL
+                      ELSE now() - make_interval(secs => $2) END,
+                 $3, $4, $5, $6, $7)",
+    )
+    .bind(status)
+    .bind(secs_ago)
+    .bind(succeeded.then_some("erp-20261201T000000Z.dump.age"))
+    .bind(succeeded.then_some(10_i64))
+    .bind(succeeded.then_some("ab".repeat(32)))
+    .bind(succeeded.then_some("uploaded"))
+    .bind((status == "failed").then_some("boom"))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn run_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM backup_runs")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_due_tick_makes_one_scheduled_backup_and_the_next_tick_does_nothing(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let handle = fx.handle();
+    let schedule = slot_started(&pool, 3600).await;
+
+    assert!(tick(&pool, &handle, &schedule).await.unwrap());
+
+    let (trigger, status, requested_by, file, offsite): (
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT trigger, status, requested_by, file_name, offsite_status FROM backup_runs",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(trigger, "scheduled");
+    assert_eq!(status, "succeeded");
+    assert_eq!(requested_by, None);
+    assert_eq!(offsite.as_deref(), Some("uploaded"));
+    let file = file.unwrap();
+    assert!(names(&fx.cfg.dir).contains(&file));
+    assert!(names(&fx.offsite_dir()).contains(&file));
+    let audits = audit_rows(&pool).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].0, None, "a scheduled run has no user");
+    assert_eq!(audits[0].3["trigger"], "scheduled");
+
+    assert!(!tick(&pool, &handle, &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_success_inside_the_current_slot_means_no_run(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let schedule = slot_started(&pool, 7200).await;
+
+    // Yesterday's backup does not count ...
+    insert_run(&pool, "succeeded", 7200 + 3600).await;
+    // ... one finished after the slot does.
+    insert_run(&pool, "succeeded", 3600).await;
+    assert!(!tick(&pool, &fx.handle(), &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 2);
+    assert!(!fx.cfg.dir.exists(), "no backup was made");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn yesterdays_success_leaves_todays_backup_due(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let schedule = slot_started(&pool, 7200).await;
+    insert_run(&pool, "succeeded", 7200 + 3600).await;
+
+    assert!(tick(&pool, &fx.handle(), &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failed_attempt_is_retried_only_after_30_minutes(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let handle = fx.handle();
+    let schedule = slot_started(&pool, 4 * 3600).await;
+
+    insert_run(&pool, "failed", 10 * 60).await;
+    assert!(
+        !tick(&pool, &handle, &schedule).await.unwrap(),
+        "10 min ago"
+    );
+    assert_eq!(run_count(&pool).await, 1);
+
+    sqlx::query("DELETE FROM backup_runs")
+        .execute(&pool)
+        .await
+        .unwrap();
+    insert_run(&pool, "failed", 31 * 60).await;
+    assert!(tick(&pool, &handle, &schedule).await.unwrap(), "31 min ago");
+    assert_eq!(run_count(&pool).await, 2);
+    let newest: String =
+        sqlx::query_scalar("SELECT status FROM backup_runs ORDER BY id DESC LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(newest, "succeeded");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failing_scheduled_backup_is_recorded_and_not_repeated_at_once(pool: PgPool) {
+    let mut fx = Fx::new(&pool).await;
+    fx.stub_tools("echo 'pg_dump: boom' >&2; exit 1");
+    let handle = fx.handle();
+    let schedule = slot_started(&pool, 3600).await;
+
+    assert!(
+        tick(&pool, &handle, &schedule).await.unwrap(),
+        "a run was made"
+    );
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM backup_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    assert!(error.unwrap().contains("boom"));
+
+    assert!(!tick(&pool, &handle, &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_unconfigured_server_never_starts_a_scheduled_run(pool: PgPool) {
+    let schedule = slot_started(&pool, 3600).await;
+    let handle = BackupHandle::unconfigured();
+    assert!(!tick(&pool, &handle, &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_run_still_going_blocks_the_scheduled_one(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let schedule = slot_started(&pool, 3 * 3600).await;
+    // Started 2 hours ago: past the retry delay, so the backup is due, but the
+    // run has not finished and only one may run at a time.
+    insert_run(&pool, "running", 2 * 3600).await;
+
+    assert!(!tick(&pool, &fx.handle(), &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 1);
+    let running: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM backup_runs WHERE status = 'running'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(running, 1, "the hand-inserted row is untouched");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_manual_success_inside_the_slot_counts_for_the_schedule(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    let app = fx.app(&pool);
+    let (_, token) = admin(&pool, &app).await;
+    let (status, body, _) = post_backup(&app, &token).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (_, _, run) = wait_finished(&app, &token, body["id"].as_i64().unwrap()).await;
+    assert_eq!(run["status"], "succeeded");
+
+    let schedule = slot_started(&pool, 3600).await;
+    assert!(!tick(&pool, &fx.handle(), &schedule).await.unwrap());
+    assert_eq!(run_count(&pool).await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn startup_sweep_fails_leftover_runs_and_removes_temp_dirs_only(pool: PgPool) {
+    let fx = Fx::new(&pool).await;
+    insert_run(&pool, "running", 600).await;
+    let dir = &fx.cfg.dir;
+    std::fs::create_dir_all(dir.join(".tmp-20261201T023000Z")).unwrap();
+    std::fs::write(dir.join(".tmp-20261201T023000Z/partial"), b"x").unwrap();
+    fx.seed_old_backup();
+    std::fs::write(dir.join("notes.txt"), b"keep").unwrap();
+    let before: BTreeSet<String> = names(dir)
+        .into_iter()
+        .filter(|n| !n.starts_with(".tmp-"))
+        .collect();
+
+    startup_sweep(&pool, &fx.handle()).await;
+
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM backup_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), error.as_deref()),
+        ("failed", Some("interrupted"))
+    );
+    assert_eq!(names(dir), before, "only the temporary directory went");
+
+    // Backups unconfigured: the stale row is still failed, nothing else breaks.
+    insert_run(&pool, "running", 60).await;
+    startup_sweep(&pool, &BackupHandle::unconfigured()).await;
+    let running: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM backup_runs WHERE status = 'running'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(running, 0);
 }

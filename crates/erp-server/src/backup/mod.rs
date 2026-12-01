@@ -10,8 +10,13 @@
 //! the backup, off-machine and tool directory paths, the recipient, the
 //! database password and name, and the `rclone` remote, and at most
 //! [`TEXT_MAX_CHARS`] characters.
+//!
+//! [`config`] reads the settings from the environment; [`schedule`] starts the
+//! daily run and cleans up after an interrupted process.
 
 pub mod api;
+pub mod config;
+pub mod schedule;
 
 use std::path::Path;
 use std::sync::Arc;

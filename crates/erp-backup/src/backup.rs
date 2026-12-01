@@ -183,8 +183,8 @@ fn refuse_existing(path: &Path) -> Result<()> {
 }
 
 /// Fails closed: no valid `age` recipient, no backup. The recipient is never
-/// echoed in the error.
-fn check_recipient(recipient: &str) -> Result<()> {
+/// echoed in the error. Surrounding whitespace is ignored.
+pub fn check_recipient(recipient: &str) -> Result<()> {
     recipient
         .trim()
         .parse::<age::x25519::Recipient>()
