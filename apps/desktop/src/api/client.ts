@@ -1,0 +1,151 @@
+// HTTP client for erp-server. The session token is held in memory only: it is
+// never written to localStorage, so closing the app ends the session.
+
+export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
+/** A failed request. `status` is 0 when the server could not be reached. */
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    /** The server's Arabic message, when it sent one. */
+    public readonly messageAr: string | null,
+  ) {
+    super(`${status} ${code}`);
+    this.name = "ApiError";
+  }
+}
+
+export interface ClientOptions {
+  baseUrl: string;
+  fetch?: FetchFn;
+  /** Called on any 401 except from the login request itself. */
+  onUnauthorized?: () => void;
+}
+
+export interface Account {
+  id: number;
+  code: string;
+  name_ar: string;
+  name_en: string | null;
+  kind: AccountKind;
+  parent_code: string | null;
+  postable: boolean;
+  active: boolean;
+}
+
+export type AccountKind = "asset" | "liability" | "equity" | "revenue" | "expense";
+export const ACCOUNT_KINDS: readonly AccountKind[] = ["asset", "liability", "equity", "revenue", "expense"];
+
+export interface NewAccount {
+  code: string;
+  name_ar: string;
+  name_en?: string | null;
+  kind: AccountKind;
+  parent_code?: string | null;
+  postable?: boolean;
+}
+
+export interface Me {
+  id: number;
+  permissions: string[];
+}
+
+/** Trims a trailing slash and checks the scheme. Returns null when invalid. */
+export function normalizeBaseUrl(raw: string): string | null {
+  const s = raw.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^\s/]+/i.test(s)) return null;
+  try {
+    new URL(s);
+  } catch {
+    return null;
+  }
+  return s;
+}
+
+export class ApiClient {
+  private token: string | null = null;
+  private readonly fetchFn: FetchFn;
+
+  constructor(private readonly opts: ClientOptions) {
+    this.fetchFn = opts.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  }
+
+  get baseUrl(): string {
+    return this.opts.baseUrl;
+  }
+
+  setToken(token: string | null): void {
+    this.token = token;
+  }
+
+  hasToken(): boolean {
+    return this.token !== null;
+  }
+
+  private async send(method: string, path: string, body?: unknown, isLogin = false): Promise<Response> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (this.token && !isLogin) headers.Authorization = `Bearer ${this.token}`;
+    let res: Response;
+    try {
+      res = await this.fetchFn(this.opts.baseUrl + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new ApiError(0, "network", null);
+    }
+    if (!res.ok) {
+      let code = `http_${res.status}`;
+      let messageAr: string | null = null;
+      try {
+        const data = (await res.json()) as { code?: unknown; message_ar?: unknown };
+        if (typeof data.code === "string") code = data.code;
+        if (typeof data.message_ar === "string") messageAr = data.message_ar;
+      } catch {
+        // Body was not JSON; keep the generic code.
+      }
+      if (res.status === 401 && !isLogin) {
+        this.token = null;
+        this.opts.onUnauthorized?.();
+      }
+      throw new ApiError(res.status, code, messageAr);
+    }
+    return res;
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.send(method, path, body);
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+
+  /** For file downloads (PDF / Excel exports). Returns the blob and the server's file name. */
+  async requestBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
+    const res = await this.send("GET", path);
+    const disposition = res.headers.get("Content-Disposition") ?? "";
+    const m = /filename="([^"]+)"/.exec(disposition);
+    return { blob: await res.blob(), filename: m ? m[1]! : null };
+  }
+
+  async login(username: string, password: string): Promise<string> {
+    const res = await this.send("POST", "/auth/login", { username, password }, true);
+    const { token } = (await res.json()) as { token: string };
+    this.token = token;
+    return token;
+  }
+
+  me(): Promise<Me> {
+    return this.request<Me>("GET", "/auth/me");
+  }
+
+  listAccounts(): Promise<Account[]> {
+    return this.request<Account[]>("GET", "/accounts");
+  }
+
+  createAccount(input: NewAccount): Promise<Account> {
+    return this.request<Account>("POST", "/accounts", input);
+  }
+}
