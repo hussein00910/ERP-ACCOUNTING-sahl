@@ -13,6 +13,8 @@ npm run dev        # http://localhost:1420
 ## تطبيق سطح المكتب (Tauri)
 **التثبيت على Windows:** كل تشغيل لـ GitHub Actions يبني ملف تثبيت (`Sahl ERP_0.1.0_x64-setup.exe`). افتح التشغيل في تبويب Actions، ثم نزّل `sahl-erp-windows-installer` من قسم Artifacts. المثبّت بالعربية أو الإنجليزية، ويثبّت للمستخدم الحالي دون صلاحيات مدير. يحتاج Windows 10 أو 11 (WebView2 موجود فيهما).
 
+**الخادم على Windows:** البرنامج يحتاج خادمًا يعمل. التشغيل نفسه يبني أيضًا `sahl-erp-windows-server`: فيه `erp-server.exe` وملف `start-server.bat` (يُنشئ قاعدة `erp` ويسأل عن كلمة مرور `admin` في أول تشغيل) وتعليمات `README-ar.txt` لتثبيت PostgreSQL. لا توجد كلمة مرور افتراضية: الدخول بـ `admin` وكلمة المرور المختارة في أول تشغيل.
+
 **البناء محليًا:** يحتاج Rust وNode 22، وعلى Linux مكتبات WebView (`libwebkit2gtk-4.1-dev` و`librsvg2-dev`).
 ```
 npm run desktop:dev     # نافذة التطبيق مع إعادة التحميل التلقائي
