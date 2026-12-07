@@ -123,6 +123,7 @@ export const en: Record<MessageKey, string> = {
   "trial.exportPdf": "Export PDF",
   "trial.exportXlsx": "Export Excel",
   "trial.exporting": "Exporting…",
+  "trial.saveFailed": "Could not save the file",
   "trial.exported": "File saved",
   "trial.noRead": "You do not have permission to view reports",
   "trial.noExport": "You do not have permission to export reports",

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, FileText, RefreshCw } from "lucide-react";
-import type { ExportFormat, TrialBalance } from "../../api/client";
+import { ApiError, type ExportFormat, type TrialBalance } from "../../api/client";
 import { errorText } from "../../api/errors";
 import { useI18n } from "../../i18n/I18n";
-import { saveBlob } from "../../lib/download";
+import { saveFile } from "../../lib/download";
 import { formatMoney, parseMoney } from "../../lib/money";
 import { useActiveSession } from "../../session/Session";
 import { isValidDate } from "../journal/entry";
@@ -106,10 +106,12 @@ export function TrialBalanceScreen() {
       const shownAsOf = data.as_of ?? undefined;
       const { blob, filename } = await client.trialBalanceFile(format, lang, shownAsOf);
       const name = filename ?? `trial-balance-${shownAsOf ?? "all"}.${format}`;
-      saveBlob(blob, name);
-      setExported(name);
+      const where = await saveFile(blob, name, t(format === "pdf" ? "trial.exportPdf" : "trial.exportXlsx"));
+      // null: the user closed the "Save as" dialog, which is not an error.
+      if (where) setExported(where);
     } catch (err) {
-      setError(errorText(err, lang, t));
+      // A failed disk write (desktop) is not an ApiError; show its own text rather than "unknown error".
+      setError(err instanceof Error && !(err instanceof ApiError) ? `${t("trial.saveFailed")}: ${err.message}` : errorText(err, lang, t));
     } finally {
       setExporting(null);
     }

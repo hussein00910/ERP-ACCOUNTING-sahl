@@ -122,6 +122,7 @@ export const ar = {
   "trial.exportPdf": "تصدير PDF",
   "trial.exportXlsx": "تصدير Excel",
   "trial.exporting": "جارٍ التصدير…",
+  "trial.saveFailed": "تعذّر حفظ الملف",
   "trial.exported": "حُفظ الملف",
   "trial.noRead": "ليست لديك صلاحية عرض التقارير",
   "trial.noExport": "ليست لديك صلاحية تصدير التقارير",

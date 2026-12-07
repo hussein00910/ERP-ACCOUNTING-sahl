@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/erp-backup", "crates/erp-core", "crates/erp-export", "crates/erp-server"]
+# The Tauri desktop shell builds on its own (it needs the system webview libraries).
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
