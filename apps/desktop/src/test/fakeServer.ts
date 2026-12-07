@@ -10,11 +10,14 @@ export interface FakeServerOptions {
 /** An in-memory stand-in for erp-server covering the endpoints the client uses. */
 export function fakeServer(opts: FakeServerOptions = {}) {
   const password = opts.password ?? "secret-password";
-  const permissions = opts.permissions ?? ["accounts.write", "journal.post", "journal.reverse", "reports.read"];
+  const permissions = opts.permissions ?? ["accounts.write", "journal.post", "journal.reverse", "reports.read", "reports.export"];
   const accounts: Account[] = [...(opts.accounts ?? [])];
   let token: string | null = null;
   let nextId = accounts.length + 1;
-  const entries = new Map<number, { date: string; reversed: boolean; reversal: boolean }>();
+  type Line = { account: string; debit: bigint; credit: bigint };
+  const entries = new Map<number, { date: string; reversed: boolean; reversal: boolean; lines: Line[] }>();
+  const halalas = (v: unknown) => (typeof v === "string" ? BigInt(v.replace(".", "")) : 0n);
+  const decimal = (h: bigint) => `${h / 100n}.${(h % 100n).toString().padStart(2, "0")}`;
   let nextEntry = 1;
   const calls: { method: string; path: string; body: unknown }[] = [];
 
@@ -62,7 +65,12 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     if (url.pathname === "/journal" && method === "POST") {
       if (!permissions.includes("journal.post")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
       const id = nextEntry++;
-      entries.set(id, { date: body.date, reversed: false, reversal: false });
+      const lines: Line[] = (body.lines as { account: string; debit?: string; credit?: string }[]).map((l) => ({
+        account: l.account,
+        debit: halalas(l.debit),
+        credit: halalas(l.credit),
+      }));
+      entries.set(id, { date: body.date, reversed: false, reversal: false, lines });
       return json(201, { id });
     }
     const rev = /^\/journal\/(\d+)\/reverse$/.exec(url.pathname);
@@ -75,8 +83,42 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       if (body.date < orig.date) return err(422, "invalid_reversal_date", "تاريخ القيد العكسي لا يمكن أن يسبق تاريخ القيد الأصلي");
       orig.reversed = true;
       const id = nextEntry++;
-      entries.set(id, { date: body.date, reversed: false, reversal: true });
+      const lines = orig.lines.map((l) => ({ account: l.account, debit: l.credit, credit: l.debit }));
+      entries.set(id, { date: body.date, reversed: false, reversal: true, lines });
       return json(201, { id });
+    }
+    if (url.pathname === "/reports/trial-balance" && method === "GET") {
+      if (!permissions.includes("reports.read")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+      const asOf = url.searchParams.get("as_of");
+      if (asOf !== null && !/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return err(422, "invalid_date", "التاريخ غير صالح");
+      const format = url.searchParams.get("format") ?? "json";
+      if (format !== "json" && !permissions.includes("reports.export")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+      if (format === "pdf" || format === "xlsx") {
+        const name = `trial-balance-${asOf ?? "all"}.${format}`;
+        // A string body: jsdom's Blob is not accepted by Node's Response.
+        return new Response(`${format}:${url.searchParams.get("lang") ?? "ar"}`, {
+          status: 200,
+          headers: { "Content-Disposition": `attachment; filename="${name}"` },
+        });
+      }
+      const net = new Map<string, bigint>();
+      for (const e of entries.values()) {
+        if (asOf && e.date > asOf) continue;
+        for (const l of e.lines) net.set(l.account, (net.get(l.account) ?? 0n) + l.debit - l.credit);
+      }
+      let td = 0n;
+      let tc = 0n;
+      const rows = [...net.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([code, n]) => {
+          const a = accounts.find((x) => x.code === code);
+          const debit = n > 0n ? n : 0n;
+          const credit = n < 0n ? -n : 0n;
+          td += debit;
+          tc += credit;
+          return { account_id: a?.id ?? 0, code, name_ar: a?.name_ar ?? code, debit: decimal(debit), credit: decimal(credit) };
+        });
+      return json(200, { as_of: asOf, branch_id: null, rows, total_debit: decimal(td), total_credit: decimal(tc), balanced: td === tc });
     }
     return err(404, "not_found", "العنصر المطلوب غير موجود");
   };

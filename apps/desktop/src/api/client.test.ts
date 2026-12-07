@@ -75,4 +75,21 @@ describe("ApiClient", () => {
     expect(filename).toBe("trial-balance-all.pdf");
     expect(await blob.text()).toBe("PDF");
   });
+
+  it("builds trial balance URLs with only the parameters given", async () => {
+    const fetch = vi.fn<FetchFn>().mockImplementation(async () =>
+      json(200, { as_of: null, branch_id: null, rows: [], total_debit: "0.00", total_credit: "0.00", balanced: true }),
+    );
+    const c = new ApiClient({ baseUrl: "http://s", fetch });
+    await c.trialBalance();
+    await c.trialBalance("2026-12-31");
+    await c.trialBalanceFile("xlsx", "en");
+    await c.trialBalanceFile("pdf", "ar", "2026-01-31");
+    expect(fetch.mock.calls.map((x) => x[0])).toEqual([
+      "http://s/reports/trial-balance",
+      "http://s/reports/trial-balance?as_of=2026-12-31",
+      "http://s/reports/trial-balance?format=xlsx&lang=en",
+      "http://s/reports/trial-balance?as_of=2026-01-31&format=pdf&lang=ar",
+    ]);
+  });
 });

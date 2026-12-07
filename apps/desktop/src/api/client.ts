@@ -66,6 +66,33 @@ export interface Me {
 }
 
 /** Trims a trailing slash and checks the scheme. Returns null when invalid. */
+export interface TrialBalanceRow {
+  account_id: number;
+  code: string;
+  name_ar: string;
+  /** Decimal strings, e.g. "1150.50". */
+  debit: string;
+  credit: string;
+}
+
+export interface TrialBalance {
+  as_of: string | null;
+  branch_id: number | null;
+  rows: TrialBalanceRow[];
+  total_debit: string;
+  total_credit: string;
+  balanced: boolean;
+}
+
+export type ExportFormat = "pdf" | "xlsx";
+
+function query(params: Record<string, string | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
 export function normalizeBaseUrl(raw: string): string | null {
   const s = raw.trim().replace(/\/+$/, "");
   if (!/^https?:\/\/[^\s/]+/i.test(s)) return null;
@@ -169,5 +196,15 @@ export class ApiClient {
 
   reverseJournal(id: number, date: string, memo?: string): Promise<{ id: number }> {
     return this.request<{ id: number }>("POST", `/journal/${id}/reverse`, memo ? { date, memo } : { date });
+  }
+
+  /** Net balance of every account with journal lines; `asOf` (YYYY-MM-DD) limits it to entries on or before that day. */
+  trialBalance(asOf?: string): Promise<TrialBalance> {
+    return this.request<TrialBalance>("GET", "/reports/trial-balance" + query({ as_of: asOf }));
+  }
+
+  /** The same report as a PDF or Excel file, built by the server (needs `reports.export`). */
+  trialBalanceFile(format: ExportFormat, lang: "ar" | "en", asOf?: string): Promise<{ blob: Blob; filename: string | null }> {
+    return this.requestBlob("/reports/trial-balance" + query({ as_of: asOf, format, lang }));
   }
 }
