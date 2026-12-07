@@ -57,6 +57,21 @@ describe("chart of accounts", () => {
     expect(screen.getByText("لا توجد حسابات مطابقة للبحث")).toBeInTheDocument();
   });
 
+  it("keeps search results unfolded and moves back to the parent while searching", async () => {
+    const { user } = await openChart();
+    await waitFor(() => expect(codes().length).toBeGreaterThan(0));
+    await user.type(screen.getByRole("searchbox"), "صندوق");
+    await user.click(screen.getByText("الأصول المتداولة"));
+    screen.getByRole("tree").focus();
+    await user.keyboard("{ArrowRight}"); // back in RTL: goes to the parent instead of folding
+    expect(screen.getByRole("treeitem", { selected: true })).toHaveAttribute("data-code", "1");
+    await user.keyboard("{Enter}");
+    expect(codes()).toEqual(["1", "11", "1101"]);
+    await user.clear(screen.getByRole("searchbox"));
+    // The layout from before the search is back unchanged.
+    expect(codes()).toEqual(["1", "11", "4", "41"]);
+  });
+
   it("navigates with the keyboard using RTL arrow directions", async () => {
     const { user } = await openChart();
     await waitFor(() => expect(codes().length).toBeGreaterThan(0));

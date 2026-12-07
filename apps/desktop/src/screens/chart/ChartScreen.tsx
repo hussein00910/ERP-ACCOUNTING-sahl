@@ -56,11 +56,15 @@ export function ChartScreen() {
   const byCode = useMemo(() => new Map(accounts.map((a) => [a.code, a])), [accounts]);
   const roots = useMemo(() => buildTree(accounts), [accounts]);
   const filtered = useMemo(() => filterTree(roots, query), [roots, query]);
-  const effectiveExpanded = query.trim() ? filtered.expand : expanded;
+  // While searching, the tree shows every ancestor of a match and cannot be folded:
+  // toggles are ignored so they do not silently change the layout restored after the search.
+  const searching = !!query.trim();
+  const effectiveExpanded = searching ? filtered.expand : expanded;
   const rows = useMemo(() => visibleRows(filtered.roots, effectiveExpanded), [filtered, effectiveExpanded]);
   const current = selected ? byCode.get(selected) ?? null : null;
 
   function toggle(code: string, open?: boolean) {
+    if (searching) return;
     setExpanded((cur) => {
       const next = new Set(cur);
       const shouldOpen = open ?? !next.has(code);
@@ -85,9 +89,9 @@ export function ChartScreen() {
       if (node.children.length > 0 && !effectiveExpanded.has(node.account.code)) toggle(node.account.code, true);
       else if (node.children.length > 0) setSelected(node.children[0]!.account.code);
     } else if (e.key === back) {
-      if (node.children.length > 0 && effectiveExpanded.has(node.account.code)) toggle(node.account.code, false);
+      if (!searching && node.children.length > 0 && effectiveExpanded.has(node.account.code)) toggle(node.account.code, false);
       else if (node.account.parent_code) setSelected(node.account.parent_code);
-    } else if (e.key === "Enter" && node.children.length > 0) toggle(node.account.code);
+    } else if (e.key === "Enter" && node.children.length > 0 && !searching) toggle(node.account.code);
     else handled = false;
     if (handled) e.preventDefault();
   }
