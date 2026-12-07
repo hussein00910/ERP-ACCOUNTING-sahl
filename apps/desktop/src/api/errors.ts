@@ -15,6 +15,18 @@ const EN: Record<string, string> = {
   kind_mismatch: "The kind must match the parent account's kind",
   unknown_parent: "The parent account does not exist",
   parent_not_group: "The parent is not a group account",
+  unbalanced: "The entry is not balanced: total debit must equal total credit",
+  unknown_account: "An account in the request does not exist",
+  not_postable: "A group account cannot be posted to; pick a posting sub-account",
+  too_few_lines: "An entry needs at least two lines",
+  invalid_line: "Each line needs a positive amount on exactly one side",
+  invalid_amount: "Invalid amount: a positive number with at most two decimals",
+  invalid_date: "Invalid date",
+  date_out_of_range: "The date must be between 2000-01-01 and 2100-12-31",
+  invalid_reversal_date: "The reversal date cannot be before the original entry's date",
+  already_reversed: "This entry was already reversed",
+  cannot_reverse_reversal: "A reversing entry cannot itself be reversed",
+  not_found: "Not found",
   invalid_body: "The data sent is invalid or incomplete",
 };
 

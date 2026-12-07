@@ -14,6 +14,8 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   const accounts: Account[] = [...(opts.accounts ?? [])];
   let token: string | null = null;
   let nextId = accounts.length + 1;
+  const entries = new Map<number, { date: string; reversed: boolean; reversal: boolean }>();
+  let nextEntry = 1;
   const calls: { method: string; path: string; body: unknown }[] = [];
 
   const json = (status: number, body: unknown) =>
@@ -56,6 +58,25 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       };
       accounts.push(created);
       return json(201, created);
+    }
+    if (url.pathname === "/journal" && method === "POST") {
+      if (!permissions.includes("journal.post")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+      const id = nextEntry++;
+      entries.set(id, { date: body.date, reversed: false, reversal: false });
+      return json(201, { id });
+    }
+    const rev = /^\/journal\/(\d+)\/reverse$/.exec(url.pathname);
+    if (rev && method === "POST") {
+      if (!permissions.includes("journal.reverse")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+      const orig = entries.get(Number(rev[1]));
+      if (!orig) return err(404, "not_found", "العنصر المطلوب غير موجود");
+      if (orig.reversal) return err(409, "cannot_reverse_reversal", "هذا القيد هو قيد عكسي بنفسه، ولا يمكن عكسه");
+      if (orig.reversed) return err(409, "already_reversed", "تم عكس هذا القيد من قبل، ولا يمكن عكسه مرة أخرى");
+      if (body.date < orig.date) return err(422, "invalid_reversal_date", "تاريخ القيد العكسي لا يمكن أن يسبق تاريخ القيد الأصلي");
+      orig.reversed = true;
+      const id = nextEntry++;
+      entries.set(id, { date: body.date, reversed: false, reversal: true });
+      return json(201, { id });
     }
     return err(404, "not_found", "العنصر المطلوب غير موجود");
   };

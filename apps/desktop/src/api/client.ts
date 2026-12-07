@@ -46,6 +46,20 @@ export interface NewAccount {
   postable?: boolean;
 }
 
+export interface JournalLineIn {
+  account: string;
+  debit?: string;
+  credit?: string;
+  memo?: string;
+}
+
+export interface NewJournal {
+  date: string;
+  memo?: string;
+  branch_id?: number;
+  lines: JournalLineIn[];
+}
+
 export interface Me {
   id: number;
   permissions: string[];
@@ -147,5 +161,13 @@ export class ApiClient {
 
   createAccount(input: NewAccount): Promise<Account> {
     return this.request<Account>("POST", "/accounts", input);
+  }
+
+  postJournal(input: NewJournal): Promise<{ id: number }> {
+    return this.request<{ id: number }>("POST", "/journal", input);
+  }
+
+  reverseJournal(id: number, date: string, memo?: string): Promise<{ id: number }> {
+    return this.request<{ id: number }>("POST", `/journal/${id}/reverse`, memo ? { date, memo } : { date });
   }
 }
