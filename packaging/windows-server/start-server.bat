@@ -52,8 +52,12 @@ echo If you already did this before, just press Enter.
 set "ADMIN_PASSWORD="
 set /p ADMIN_PASSWORD=Admin password: 
 if not defined ADMIN_PASSWORD goto adminok
-echo(%ADMIN_PASSWORD%| findstr /r "^............" >nul
-if errorlevel 1 (
+rem Delayed expansion reads the value after parsing, so symbols in it stay plain text.
+setlocal EnableDelayedExpansion
+set "PW_SHORT="
+if "!ADMIN_PASSWORD:~11,1!"=="" set "PW_SHORT=1"
+endlocal & set "PW_SHORT=%PW_SHORT%"
+if defined PW_SHORT (
   echo Too short: the admin password needs at least 12 characters. Try again.
   goto askadmin
 )
