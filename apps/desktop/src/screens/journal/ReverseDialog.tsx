@@ -16,7 +16,8 @@ export function ReverseDialog(props: { initialId: number | ""; initialDate: stri
   const [done, setDone] = useState<number | null>(null);
 
   async function submit() {
-    if (busy) return;
+    // Once reversed, the entry cannot be reversed again; Enter must not resend it.
+    if (busy || done !== null) return;
     if (!/^\d+$/.test(entry.trim()) || Number(entry) <= 0) return setError(t("journal.err.entryNo"));
     if (!isValidDate(date)) return setError(t("journal.err.date"));
     setBusy(true);
@@ -43,7 +44,8 @@ export function ReverseDialog(props: { initialId: number | ""; initialDate: stri
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === "Escape") props.onCancel();
-          if (e.key === "Enter") {
+          // Enter on a focused button activates that button, not the reversal.
+          if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
             e.preventDefault();
             void submit();
           }

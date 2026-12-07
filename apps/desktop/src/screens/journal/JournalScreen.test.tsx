@@ -88,7 +88,15 @@ describe("journal entry", () => {
     await user.type(within(dialog).getByLabelText("البيان"), "خطأ في الإدخال");
     await user.click(within(dialog).getByRole("button", { name: "عكس قيد" }));
     expect(await within(dialog).findByText("رُحِّل القيد العكسي رقم 2")).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "إغلاق" }));
+    // Enter after success does not send the reversal again.
+    within(dialog).getByLabelText("البيان").focus();
+    await user.keyboard("{Enter}");
+    expect(srv.calls.filter((c) => c.path === "/journal/1/reverse")).toHaveLength(1);
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    // Enter on the focused close button closes the dialog.
+    within(dialog).getByRole("button", { name: "إغلاق" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getAllByRole("status")[0]).toHaveTextContent("رُحِّل القيد العكسي رقم 2");
     expect(srv.calls.find((c) => c.path === "/journal/1/reverse")!.body).toMatchObject({ memo: "خطأ في الإدخال" });
   });
