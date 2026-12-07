@@ -4,6 +4,15 @@ chcp 65001 >nul
 cd /d "%~dp0"
 title Sahl ERP Server
 
+rem ---- The files must be extracted first, not run from inside the zip ----
+if not exist "%~dp0erp-server.exe" (
+  echo erp-server.exe is not in this folder: %~dp0
+  echo Extract ALL files from the zip into one folder first, for example
+  echo C:\SahlERP\server, then run start-server.bat from that folder.
+  pause
+  exit /b 1
+)
+
 rem ---- Find PostgreSQL (installed from postgresql.org) ----
 set "PGBIN="
 for /d %%D in ("%ProgramFiles%\PostgreSQL\*") do if exist "%%D\bin\createdb.exe" set "PGBIN=%%D\bin"
@@ -39,8 +48,16 @@ echo.
 echo First run only: choose the password of the "admin" user
 echo (at least 12 characters). You will log in with it.
 echo If you already did this before, just press Enter.
+:askadmin
 set "ADMIN_PASSWORD="
 set /p ADMIN_PASSWORD=Admin password: 
+if not defined ADMIN_PASSWORD goto adminok
+echo(%ADMIN_PASSWORD%| findstr /r "^............" >nul
+if errorlevel 1 (
+  echo Too short: the admin password needs at least 12 characters. Try again.
+  goto askadmin
+)
+:adminok
 echo.
 echo Starting the server on http://127.0.0.1:8080 ... keep this window open.
 echo.
