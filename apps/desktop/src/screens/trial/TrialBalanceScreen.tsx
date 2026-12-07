@@ -111,7 +111,8 @@ export function TrialBalanceScreen() {
       if (where) setExported(where);
     } catch (err) {
       // A failed disk write (desktop) is not an ApiError; show its own text rather than "unknown error".
-      setError(err instanceof Error && !(err instanceof ApiError) ? `${t("trial.saveFailed")}: ${err.message}` : errorText(err, lang, t));
+      if (err instanceof ApiError) setError(errorText(err, lang, t));
+      else setError(`${t("trial.saveFailed")}: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setExporting(null);
     }

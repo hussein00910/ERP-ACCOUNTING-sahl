@@ -109,6 +109,17 @@ describe("trial balance", () => {
     expect(srv.calls.filter((c) => c.path === "/reports/trial-balance")).toHaveLength(3);
   });
 
+  it("reports a save failure even when the error is a plain string", async () => {
+    const { user } = await login({ accounts: CHART });
+    await openTrial(user);
+    // Tauri plugin rejections are plain strings, not Error objects.
+    vi.mocked(HTMLAnchorElement.prototype.click).mockImplementationOnce(() => {
+      throw "disk full";
+    });
+    await user.click(screen.getByRole("button", { name: /تصدير PDF/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("تعذّر حفظ الملف: disk full");
+  });
+
   it("asks the server for the report in the interface language", async () => {
     const calls: string[] = [];
     const srv = fakeServer({ accounts: CHART });
