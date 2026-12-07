@@ -24,6 +24,9 @@ jobs:
           POSTGRES_USER: erp
           POSTGRES_PASSWORD: erp
           POSTGRES_DB: erp
+          # The erp-backup CLI tests put a made-up password in the target URL to prove it never
+          # leaks, so they need a server that trusts connections. This database exists only for CI.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U erp"
