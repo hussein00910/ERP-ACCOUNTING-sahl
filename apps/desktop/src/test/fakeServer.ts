@@ -18,6 +18,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   const entries = new Map<number, { date: string; reversed: boolean; reversal: boolean; lines: Line[] }>();
   const halalas = (v: unknown) => (typeof v === "string" ? BigInt(v.replace(".", "")) : 0n);
   const decimal = (h: bigint) => `${h / 100n}.${(h % 100n).toString().padStart(2, "0")}`;
+  const signedDecimal = (h: bigint) => (h < 0n ? "-" + decimal(-h) : decimal(h));
   let nextEntry = 1;
   const voucherNo = { receipt: 0, payment: 0 };
   const calls: { method: string; path: string; body: unknown }[] = [];
@@ -108,6 +109,104 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       entries.set(id, { date: body.date, reversed: false, reversal: true, lines });
       return json(201, { id });
     }
+    const reportName = /^\/reports\/([a-z-]+)$/.exec(url.pathname)?.[1];
+    if (reportName && reportName !== "trial-balance" && method === "GET") {
+      if (!permissions.includes("reports.read")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+      const format = url.searchParams.get("format") ?? "json";
+      if (format !== "json") {
+        if (!permissions.includes("reports.export")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+        return new Response(`${format}:${url.searchParams.get("lang") ?? "ar"}`, {
+          status: 200,
+          headers: { "Content-Disposition": `attachment; filename="${reportName}.${format}"` },
+        });
+      }
+      const from = url.searchParams.get("from") ?? "0000-00-00";
+      const to = url.searchParams.get("to") ?? url.searchParams.get("as_of") ?? "9999-99-99";
+      const debitNormal = (a: Account) => a.kind === "asset" || a.kind === "expense";
+      const statement = (a: Account) => {
+        const sign = (d: bigint, c: bigint) => (debitNormal(a) ? d - c : c - d);
+        let opening = 0n;
+        let balance = 0n;
+        let td = 0n;
+        let tc = 0n;
+        const rows: unknown[] = [];
+        for (const [id, e] of entries) {
+          for (const l of e.lines) {
+            if (l.account !== a.code) continue;
+            if (e.date < from) opening += sign(l.debit, l.credit);
+            else if (e.date <= to) rows.push({ id, e, l });
+          }
+        }
+        balance = opening;
+        const out = (rows as { id: number; e: { date: string }; l: Line }[]).map(({ id, e, l }) => {
+          balance += sign(l.debit, l.credit);
+          td += l.debit;
+          tc += l.credit;
+          return { entry_id: id, date: e.date, memo: "", debit: decimal(l.debit), credit: decimal(l.credit), running_balance: signedDecimal(balance) };
+        });
+        return {
+          account: { id: a.id, code: a.code, name_ar: a.name_ar, kind: a.kind, normal_side: debitNormal(a) ? "debit" : "credit" },
+          opening_balance: signedDecimal(opening),
+          rows: out,
+          total_debit: decimal(td),
+          total_credit: decimal(tc),
+          closing_balance: signedDecimal(balance),
+          active: opening !== 0n || out.length > 0,
+        };
+      };
+      if (reportName === "account-statement") {
+        const a = accounts.find((x) => x.code === url.searchParams.get("account"));
+        if (!a) return err(404, "not_found", "العنصر المطلوب غير موجود");
+        const st: Partial<ReturnType<typeof statement>> = statement(a);
+        delete st.active;
+        return json(200, { ...st, from, to, branch_id: null });
+      }
+      if (reportName === "general-ledger") {
+        const list = [...accounts]
+          .filter((a) => a.postable)
+          .sort((x, y) => (x.code < y.code ? -1 : 1))
+          .map(statement)
+          .filter((x) => x.active)
+          .map((st: Partial<ReturnType<typeof statement>>) => {
+            delete st.active;
+            return st;
+          });
+        return json(200, { from, to, branch_id: null, account_from: null, account_to: null, accounts: list });
+      }
+      const section = (kind: Account["kind"]) => {
+        let total = 0n;
+        const rows = accounts
+          .filter((a) => a.kind === kind && a.postable)
+          .map((a) => {
+            const st = statement(a);
+            const amt = BigInt(st.closing_balance.replace(".", ""));
+            total += amt;
+            return { code: a.code, name_ar: a.name_ar, depth: 0, postable: true, amount: st.closing_balance };
+          });
+        return { rows, total: signedDecimal(total) };
+      };
+      const h = (sec: { total: string }) => BigInt(sec.total.replace(".", ""));
+      const revenue = section("revenue");
+      const expenses = section("expense");
+      const net = h(revenue) - h(expenses);
+      if (reportName === "income-statement") return json(200, { from, to, branch_id: null, revenue, expenses, net_income: signedDecimal(net) });
+      if (reportName === "balance-sheet") {
+        const assets = section("asset");
+        const liabilities = section("liability");
+        const equity = section("equity");
+        const tle = h(liabilities) + h(equity) + net;
+        return json(200, {
+          as_of: url.searchParams.get("as_of"),
+          branch_id: null,
+          assets,
+          liabilities,
+          equity,
+          net_income: signedDecimal(net),
+          total_liabilities_and_equity: signedDecimal(tle),
+          balanced: h(assets) === tle,
+        });
+      }
+    }
     if (url.pathname === "/reports/trial-balance" && method === "GET") {
       if (!permissions.includes("reports.read")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
       const asOf = url.searchParams.get("as_of");
@@ -148,6 +247,10 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     fetch,
     calls,
     accounts,
+    /** Posts an entry directly, as if another user had: lines are [account, debit, credit] in decimal strings. */
+    addEntry: (date: string, lines: [string, string, string][]) => {
+      entries.set(nextEntry++, { date, reversed: false, reversal: false, lines: lines.map(([account, d, c]) => ({ account, debit: halalas(d), credit: halalas(c) })) });
+    },
     /** Simulates the server forgetting the session (expiry or restart). */
     expireSession: () => {
       token = null;

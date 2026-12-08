@@ -100,6 +100,85 @@ export interface TrialBalance {
 
 export type ExportFormat = "pdf" | "xlsx";
 
+/** Report endpoints under /reports/ that the screens read and export. */
+export type ReportPath = "trial-balance" | "account-statement" | "general-ledger" | "income-statement" | "balance-sheet";
+
+export type ReportParams = Record<string, string | undefined>;
+
+export interface ReportAccount {
+  id: number;
+  code: string;
+  name_ar: string;
+  kind: AccountKind;
+  normal_side: "debit" | "credit";
+}
+
+export interface StatementRow {
+  entry_id: number;
+  date: string;
+  memo: string;
+  debit: string;
+  credit: string;
+  /** On the account's normal side; negative means the abnormal side. */
+  running_balance: string;
+}
+
+export interface AccountStatement {
+  account: ReportAccount;
+  from: string;
+  to: string;
+  branch_id: number | null;
+  opening_balance: string;
+  rows: StatementRow[];
+  total_debit: string;
+  total_credit: string;
+  closing_balance: string;
+}
+
+export interface GeneralLedger {
+  from: string;
+  to: string;
+  branch_id: number | null;
+  account_from: string | null;
+  account_to: string | null;
+  accounts: Omit<AccountStatement, "from" | "to" | "branch_id">[];
+}
+
+export interface RolledRow {
+  code: string;
+  name_ar: string;
+  /** 0 for a root account. */
+  depth: number;
+  postable: boolean;
+  /** A group's amount includes its descendants. */
+  amount: string;
+}
+
+export interface Section {
+  rows: RolledRow[];
+  total: string;
+}
+
+export interface IncomeStatement {
+  from: string;
+  to: string;
+  branch_id: number | null;
+  revenue: Section;
+  expenses: Section;
+  net_income: string;
+}
+
+export interface BalanceSheet {
+  as_of: string | null;
+  branch_id: number | null;
+  assets: Section;
+  liabilities: Section;
+  equity: Section;
+  net_income: string;
+  total_liabilities_and_equity: string;
+  balanced: boolean;
+}
+
 function query(params: Record<string, string | undefined>): string {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
@@ -215,6 +294,16 @@ export class ApiClient {
   /** Receipt: debits the cash account, credits the counter account. Payment: the opposite. */
   postVoucher(kind: VoucherKind, input: NewVoucher): Promise<{ id: number; voucher_no: number }> {
     return this.request<{ id: number; voucher_no: number }>("POST", `/vouchers/${kind}`, input);
+  }
+
+  /** Any report as JSON. Empty parameters are left out. */
+  report<T>(path: ReportPath, params: ReportParams = {}): Promise<T> {
+    return this.request<T>("GET", `/reports/${path}` + query(params));
+  }
+
+  /** Any report as a PDF or Excel file built by the server (needs `reports.export`). */
+  reportFile(path: ReportPath, format: ExportFormat, lang: "ar" | "en", params: ReportParams = {}): Promise<{ blob: Blob; filename: string | null }> {
+    return this.requestBlob(`/reports/${path}` + query({ ...params, format, lang }));
   }
 
   /** Net balance of every account with journal lines; `asOf` (YYYY-MM-DD) limits it to entries on or before that day. */

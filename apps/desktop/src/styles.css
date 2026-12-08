@@ -160,3 +160,13 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .voucher-form .acct-code { max-width: 140px; }
 .voucher-form .money { max-width: 200px; text-align: end; font-variant-numeric: tabular-nums; }
 .hint.small { font-size: 12px; }
+
+/* Ledger and financial statements */
+.report-title { margin: 12px 0 0; font-size: 15px; color: var(--blue-900); }
+.report-table .date { width: 110px; font-variant-numeric: tabular-nums; }
+.report-table tr.opening td, .report-table tr.subtotal td { background: var(--grey-50); font-weight: 600; }
+.report-table tr.group-head td { background: var(--blue-100); color: var(--blue-900); font-weight: 700; }
+.report-table tr.group td { font-weight: 600; }
+.fin-table { max-width: 760px; }
+.report-table tr.profit td { color: #1a7f37; }
+.report-table tr.loss td { color: var(--danger); }
