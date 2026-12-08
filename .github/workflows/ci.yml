@@ -134,7 +134,8 @@ jobs:
           $pg = if ($env:PGPASSWORD) { $env:PGPASSWORD } else { "root" }
           Write-Host "Runner PGPASSWORD set: $([bool]$env:PGPASSWORD); PGBIN: $env:PGBIN"
           $env:PGPASSWORD = $pg
-          & "$env:ProgramFiles\PostgreSQL\17\bin\psql.exe" -w -h 127.0.0.1 -U postgres -d postgres -c "select version()"
+          $pgbin = if ($env:PGBIN) { $env:PGBIN } else { (Get-ChildItem "$env:ProgramFiles\PostgreSQL\*\bin\psql.exe" | Select-Object -Last 1).DirectoryName }
+          & "$pgbin\psql.exe" -w -h 127.0.0.1 -U postgres -d postgres -c "select version()"
           if ($LASTEXITCODE -ne 0) { throw "cannot reach the runner's PostgreSQL with the expected password" }
           Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force smoke | Out-Null
