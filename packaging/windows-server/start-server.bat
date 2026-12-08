@@ -38,8 +38,17 @@ set /p PGPASSWORD=PostgreSQL password:
 call config.bat
 
 rem ---- Create the "erp" database if it does not exist yet ----
-"%PGBIN%\psql.exe" -h 127.0.0.1 -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='erp'" | findstr 1 >nul
-if errorlevel 1 "%PGBIN%\createdb.exe" -h 127.0.0.1 -U postgres erp
+rem -w: never stop to ask for a password; a wrong one is reported instead.
+"%PGBIN%\psql.exe" -w -h 127.0.0.1 -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='erp'" > "%TEMP%\sahl-erp-db.txt"
+if errorlevel 1 (
+  echo.
+  echo Could not connect to PostgreSQL. Is it installed and running, and is the password right?
+  echo To type the PostgreSQL password again, delete config.bat and run this file again.
+  pause
+  exit /b 1
+)
+findstr 1 "%TEMP%\sahl-erp-db.txt" >nul
+if errorlevel 1 "%PGBIN%\createdb.exe" -w -h 127.0.0.1 -U postgres erp
 
 set "DATABASE_URL=postgres://postgres:%PGPASSWORD%@127.0.0.1:5432/erp"
 

@@ -132,6 +132,10 @@ jobs:
           Start-Service -Name $svc.Name
           Get-ChildItem "$env:ProgramFiles\PostgreSQL" | Format-Table Name
           $pg = if ($env:PGPASSWORD) { $env:PGPASSWORD } else { "root" }
+          Write-Host "Runner PGPASSWORD set: $([bool]$env:PGPASSWORD); PGBIN: $env:PGBIN"
+          $env:PGPASSWORD = $pg
+          & "$env:ProgramFiles\PostgreSQL\17\bin\psql.exe" -w -h 127.0.0.1 -U postgres -d postgres -c "select version()"
+          if ($LASTEXITCODE -ne 0) { throw "cannot reach the runner's PostgreSQL with the expected password" }
           Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force smoke | Out-Null
           Copy-Item dist/* smoke/
@@ -142,6 +146,7 @@ jobs:
             try { Invoke-RestMethod http://127.0.0.1:8080/health | Out-Null; $ok = $true; break } catch { Start-Sleep 2 }
           }
           Get-Content smoke/server.log
+          if (Test-Path smoke/config.bat) { Write-Host "config.bat was written" }
           if (-not $ok) { throw "the server did not start" }
           if (-not (Select-String -Path smoke/server.log -Pattern "Too short" -Quiet)) { throw "a short admin password was not rejected" }
           $login = Invoke-RestMethod -Method Post http://127.0.0.1:8080/auth/login -ContentType 'application/json' -Body '{"username":"admin","password":"smoke-admin-password-1"}'
