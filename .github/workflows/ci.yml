@@ -147,7 +147,14 @@ jobs:
             try { Invoke-RestMethod http://127.0.0.1:8080/health | Out-Null; $ok = $true; break } catch { Start-Sleep 2 }
           }
           Get-Content smoke/server.log
-          if (Test-Path smoke/config.bat) { Write-Host "config.bat was written" }
+          if (Test-Path smoke/config.bat) {
+            $cfg = Get-Content smoke/config.bat -Raw
+            Write-Host "config.bat matches the typed password: $($cfg.Trim() -eq "set PGPASSWORD=$pg"); length $($cfg.Length) (expected $(("set PGPASSWORD=$pg").Length + 2))"
+          }
+          # How does set /p read redirected input under chcp 65001?
+          "@echo off`r`nchcp 65001 >nul`r`nset /p A=first: `r`nset /p B=second: `r`necho.`r`necho A=[%A%] B=[%B%]`r`n" | Set-Content smoke/probe.bat -NoNewline
+          "abc`r`ndefgh`r`n" | Set-Content smoke/probe-in.txt -NoNewline
+          cmd /c "cd smoke && probe.bat < probe-in.txt"
           if (-not $ok) { throw "the server did not start" }
           if (-not (Select-String -Path smoke/server.log -Pattern "Too short" -Quiet)) { throw "a short admin password was not rejected" }
           $login = Invoke-RestMethod -Method Post http://127.0.0.1:8080/auth/login -ContentType 'application/json' -Body '{"username":"admin","password":"smoke-admin-password-1"}'
