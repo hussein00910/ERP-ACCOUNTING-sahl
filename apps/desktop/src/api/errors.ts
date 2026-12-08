@@ -26,6 +26,8 @@ const EN: Record<string, string> = {
   invalid_reversal_date: "The reversal date cannot be before the original entry's date",
   already_reversed: "This entry was already reversed",
   cannot_reverse_reversal: "A reversing entry cannot itself be reversed",
+  zero_amount: "The amount must be greater than zero",
+  same_account: "The cash or bank account and the counter account must be different",
   not_found: "Not found",
   invalid_body: "The data sent is invalid or incomplete",
 };

@@ -60,6 +60,20 @@ export interface NewJournal {
   lines: JournalLineIn[];
 }
 
+export type VoucherKind = "receipt" | "payment";
+
+export interface NewVoucher {
+  date: string;
+  branch_id?: number;
+  /** The cash or bank account the money moves through. */
+  cash_account: string;
+  /** The other side: customer, supplier, income or expense account. */
+  counter_account: string;
+  /** Positive decimal string, e.g. "500.00". */
+  amount: string;
+  memo?: string;
+}
+
 export interface Me {
   id: number;
   permissions: string[];
@@ -196,6 +210,11 @@ export class ApiClient {
 
   reverseJournal(id: number, date: string, memo?: string): Promise<{ id: number }> {
     return this.request<{ id: number }>("POST", `/journal/${id}/reverse`, memo ? { date, memo } : { date });
+  }
+
+  /** Receipt: debits the cash account, credits the counter account. Payment: the opposite. */
+  postVoucher(kind: VoucherKind, input: NewVoucher): Promise<{ id: number; voucher_no: number }> {
+    return this.request<{ id: number; voucher_no: number }>("POST", `/vouchers/${kind}`, input);
   }
 
   /** Net balance of every account with journal lines; `asOf` (YYYY-MM-DD) limits it to entries on or before that day. */

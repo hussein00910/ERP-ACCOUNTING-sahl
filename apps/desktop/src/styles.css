@@ -151,3 +151,12 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 @media print {
   .menubar, .toolbar, .tabs, .statusbar, .chart-bar { display: none; }
 }
+
+/* Receipt and payment vouchers */
+.voucher-form { display: grid; grid-template-columns: repeat(2, minmax(240px, 420px)); gap: 14px 24px; padding: 12px; }
+.voucher-form label { display: flex; flex-direction: column; gap: 4px; }
+.voucher-form .wide { grid-column: 1 / -1; max-width: 864px; }
+.voucher-form input { padding: 6px 8px; border: 1px solid var(--grey-200); border-radius: 4px; }
+.voucher-form .acct-code { max-width: 140px; }
+.voucher-form .money { max-width: 200px; text-align: end; font-variant-numeric: tabular-nums; }
+.hint.small { font-size: 12px; }

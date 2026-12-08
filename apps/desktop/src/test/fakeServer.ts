@@ -19,6 +19,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   const halalas = (v: unknown) => (typeof v === "string" ? BigInt(v.replace(".", "")) : 0n);
   const decimal = (h: bigint) => `${h / 100n}.${(h % 100n).toString().padStart(2, "0")}`;
   let nextEntry = 1;
+  const voucherNo = { receipt: 0, payment: 0 };
   const calls: { method: string; path: string; body: unknown }[] = [];
 
   const json = (status: number, body: unknown) =>
@@ -72,6 +73,26 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       }));
       entries.set(id, { date: body.date, reversed: false, reversal: false, lines });
       return json(201, { id });
+    }
+    const voucher = /^\/vouchers\/(receipt|payment)$/.exec(url.pathname);
+    if (voucher && method === "POST") {
+      if (!permissions.includes("journal.post")) return err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+      if (body.cash_account === body.counter_account) return err(422, "same_account", "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين");
+      for (const code of [body.cash_account, body.counter_account]) {
+        const a = accounts.find((x) => x.code === code);
+        if (!a) return err(422, "unknown_account", "الحساب غير موجود");
+        if (!a.postable) return err(422, "not_postable", "حساب المجموعة لا يقبل القيود");
+      }
+      const amount = halalas(body.amount);
+      const receipt = voucher[1] === "receipt";
+      const [dr, cr] = receipt ? [body.cash_account, body.counter_account] : [body.counter_account, body.cash_account];
+      const id = nextEntry++;
+      entries.set(id, { date: body.date, reversed: false, reversal: false, lines: [
+        { account: dr, debit: amount, credit: 0n },
+        { account: cr, debit: 0n, credit: amount },
+      ] });
+      const voucher_no = ++voucherNo[voucher[1] as "receipt" | "payment"];
+      return json(201, { id, voucher_no });
     }
     const rev = /^\/journal\/(\d+)\/reverse$/.exec(url.pathname);
     if (rev && method === "POST") {
