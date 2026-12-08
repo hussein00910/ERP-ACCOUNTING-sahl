@@ -1,6 +1,6 @@
 @echo off
 setlocal
-chcp 65001 >nul
+rem No "chcp 65001": under it "set /p" reads nothing from redirected input.
 cd /d "%~dp0"
 title Sahl ERP Server
 
@@ -43,7 +43,8 @@ rem -w: never stop to ask for a password; a wrong one is reported instead.
 if errorlevel 1 (
   echo.
   echo Could not connect to PostgreSQL. Is it installed and running, and is the password right?
-  echo To type the PostgreSQL password again, delete config.bat and run this file again.
+  echo Run this file again to type the PostgreSQL password again.
+  del config.bat >nul 2>&1
   pause
   exit /b 1
 )
