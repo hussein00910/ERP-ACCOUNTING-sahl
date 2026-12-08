@@ -15,7 +15,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 const STAMP: &str = "20261201T023000Z";
-const PASSWORD: &str = "t0ps3cret-Pw_42";
+/// Used when `DATABASE_URL` has no password (a server with `trust` auth).
+const FALLBACK_PASSWORD: &str = "t0ps3cret-Pw_42";
 const IDENTITY_PREFIX: &str = "AGE-SECRET-KEY-1";
 
 fn run(args: &[&str]) -> Output {
@@ -37,10 +38,41 @@ fn base_url() -> String {
     std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for the integration tests")
 }
 
-/// `DATABASE_URL` pointed at `database`, with a password (the server trusts).
+/// The password the target URLs carry: the one in `DATABASE_URL` when it has
+/// one (so the tests also run against a server with password auth), else
+/// [`FALLBACK_PASSWORD`], which a `trust` server ignores.
+fn password() -> String {
+    let url = url::Url::parse(&base_url()).unwrap();
+    match url.password() {
+        Some(p) if !p.is_empty() => percent_decode(p),
+        _ => FALLBACK_PASSWORD.to_owned(),
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(hi << 4 | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).expect("DATABASE_URL password is not UTF-8")
+}
+
+/// `DATABASE_URL` pointed at `database`, with a password (see [`password`]).
 fn url_with_password(database: &str) -> String {
     let mut url = url::Url::parse(&base_url()).unwrap();
-    url.set_password(Some(PASSWORD)).unwrap();
+    url.set_password(Some(&password())).unwrap();
     url.set_path(&format!("/{database}"));
     url.to_string()
 }
@@ -163,7 +195,8 @@ impl Fx {
             let s = text(stream);
             assert!(!s.contains(IDENTITY_PREFIX), "identity leaked: {s}");
             assert!(!s.contains(&self.identity), "identity leaked: {s}");
-            assert!(!s.contains(PASSWORD), "password leaked: {s}");
+            let pw = password();
+            assert!(!s.contains(&pw), "password leaked: {s}");
             for secret in also {
                 assert!(!s.contains(secret), "{secret} leaked: {s}");
             }
