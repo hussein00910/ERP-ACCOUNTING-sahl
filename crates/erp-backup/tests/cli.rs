@@ -69,10 +69,24 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).expect("DATABASE_URL password is not UTF-8")
 }
 
+/// [`password`] as it appears, percent-encoded, inside a target URL.
+fn encoded_password() -> String {
+    url::Url::parse(&url_with_password("x"))
+        .unwrap()
+        .password()
+        .unwrap()
+        .to_owned()
+}
+
 /// `DATABASE_URL` pointed at `database`, with a password (see [`password`]).
 fn url_with_password(database: &str) -> String {
     let mut url = url::Url::parse(&base_url()).unwrap();
-    url.set_password(Some(&password())).unwrap();
+    // Keep a password that `DATABASE_URL` already has as it is written there:
+    // `set_password` does not escape `%`, so writing back the decoded form
+    // could produce an invalid escape.
+    if url.password().is_none_or(str::is_empty) {
+        url.set_password(Some(FALLBACK_PASSWORD)).unwrap();
+    }
     url.set_path(&format!("/{database}"));
     url.to_string()
 }
@@ -195,8 +209,12 @@ impl Fx {
             let s = text(stream);
             assert!(!s.contains(IDENTITY_PREFIX), "identity leaked: {s}");
             assert!(!s.contains(&self.identity), "identity leaked: {s}");
+            // Both forms: the decoded password and the percent-encoded one
+            // that a target URL carries when it has reserved characters.
             let pw = password();
             assert!(!s.contains(&pw), "password leaked: {s}");
+            let encoded = encoded_password();
+            assert!(!s.contains(&encoded), "encoded password leaked: {s}");
             for secret in also {
                 assert!(!s.contains(secret), "{secret} leaked: {s}");
             }
