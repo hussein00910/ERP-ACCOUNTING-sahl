@@ -132,27 +132,32 @@ impl Drop for TempDir {
     }
 }
 
-/// Creates `path` (not its parents) with mode 0700 on unix; fails if it exists.
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
+/// A `DirBuilder` whose new directories get mode 0700 on unix. Elsewhere it is
+/// a plain builder (no `mut` needed, so the build is warning-free on Windows).
+fn private_dir_builder() -> fs::DirBuilder {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
+        builder
     }
-    builder.create(path)
+    #[cfg(not(unix))]
+    {
+        fs::DirBuilder::new()
+    }
+}
+
+/// Creates `path` (not its parents) with mode 0700 on unix; fails if it exists.
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    private_dir_builder().create(path)
 }
 
 /// Creates `dir` and missing parents; new directories get mode 0700 on unix.
 /// An existing directory is left as it is.
 fn create_backup_dir(dir: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
+    let mut builder = private_dir_builder();
     builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
     builder
         .create(dir)
         .map_err(|e| io_err("cannot create", dir, &e))
