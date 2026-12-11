@@ -911,8 +911,9 @@ pub struct InvoiceOut {
     entry_id: i64,
     created_by: String,
     created_at: String,
-    /// Issue time for the tax invoice: the invoice date at the time of day
-    /// it was posted (Riyadh time), in UTC, as ZATCA's QR tag 3 wants it.
+    /// Issue time for the tax invoice, as ZATCA's QR tag 3 wants it: the
+    /// moment the invoice was posted (generated), in UTC. Not built from the
+    /// invoice date, which the user may set to another day.
     issued_at: String,
     /// ZATCA phase-1 QR payload (Base64 TLV), on sales and sales returns
     /// once the company profile has a name and a VAT number.
@@ -970,9 +971,7 @@ macro_rules! select_header {
                 i.net_halalas, i.vat_halalas, i.total_halalas, i.entry_id,
                 u.username AS created_by,
                 to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
-                to_char(((i.invoice_date + (i.created_at AT TIME ZONE 'Asia/Riyadh')::time)
-                          AT TIME ZONE 'Asia/Riyadh') AT TIME ZONE 'UTC',
-                        'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS issued_at
+                to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS issued_at
          FROM invoices i
          LEFT JOIN parties p ON p.id = i.party_id
          LEFT JOIN invoices o ON o.id = i.original_id

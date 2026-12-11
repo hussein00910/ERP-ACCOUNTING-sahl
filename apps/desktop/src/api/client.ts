@@ -180,7 +180,25 @@ export interface Invoice {
   entry_id: number;
   created_by: string;
   created_at: string;
+  /** Issue time for the tax invoice, UTC (ZATCA QR tag 3). */
+  issued_at: string;
+  /** ZATCA phase-1 QR payload (Base64 TLV); null on purchases or before the company profile has a VAT number. */
+  qr: string | null;
   lines: InvoiceLine[];
+}
+
+/** The business that issues the invoices (the seller on tax invoices). */
+export interface Company {
+  name_ar: string;
+  name_en: string | null;
+  vat_number: string | null;
+  cr_number: string | null;
+  street: string | null;
+  building_no: string | null;
+  district: string | null;
+  city: string | null;
+  postal_code: string | null;
+  phone: string | null;
 }
 
 export interface InvoiceSummary {
@@ -589,6 +607,15 @@ export class ApiClient {
   /** Sets the keys sent to the accounts with these codes (needs `settings.manage`). */
   savePostingSettings(change: Partial<Record<PostingKey, string>>): Promise<PostingSetting[]> {
     return this.request<PostingSetting[]>("PUT", "/settings/posting", change);
+  }
+
+  company(): Promise<Company> {
+    return this.request<Company>("GET", "/settings/company");
+  }
+
+  /** Replaces the company profile (needs `settings.manage`). */
+  saveCompany(company: Company): Promise<Company> {
+    return this.request<Company>("PUT", "/settings/company", company);
   }
 
   /** Posts an invoice or a return; the server prices it, moves stock and posts its journal entry. */

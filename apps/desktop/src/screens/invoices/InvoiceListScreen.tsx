@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { RefreshCw, Search, X } from "lucide-react";
+import { Printer, RefreshCw, Search, X } from "lucide-react";
 import type { Invoice, InvoiceKind, InvoiceSummary } from "../../api/client";
 import { errorText } from "../../api/errors";
 import { useI18n } from "../../i18n/I18n";
@@ -10,6 +10,7 @@ import { startOfYear } from "../reports/common";
 import { today } from "../journal/entry";
 import { formatQty, formatRate, halalas, parseQty } from "./calc";
 import type { InvoiceSide } from "./InvoiceScreen";
+import { TaxInvoice } from "./TaxInvoice";
 
 export const KIND_NAME: Record<InvoiceKind, MessageKey> = {
   sale: "kind.sale",
@@ -33,6 +34,7 @@ export function InvoiceListScreen({ side }: { side: InvoiceSide }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<Invoice | null>(null);
+  const [printing, setPrinting] = useState(false);
   const seq = useRef(0);
 
   const load = useCallback(async () => {
@@ -166,12 +168,18 @@ export function InvoiceListScreen({ side }: { side: InvoiceSide }) {
         </table>
       </div>
 
+      {detail && printing && <TaxInvoice invoice={detail} onClose={() => setPrinting(false)} />}
       {detail && (
         <section className="invoice-detail" aria-label={`${t(KIND_NAME[detail.kind])} ${detail.number}`}>
           <header>
             <h3>
               {t(KIND_NAME[detail.kind])} {detail.number}
             </h3>
+            {(detail.kind === "sale" || detail.kind === "sale_return") && (
+              <button type="button" className="btn" onClick={() => setPrinting(true)}>
+                <Printer size={16} aria-hidden /> {t("tax.printInvoice")}
+              </button>
+            )}
             <button type="button" className="icon-btn" aria-label={t("common.close")} onClick={() => setDetail(null)}>
               <X size={16} aria-hidden />
             </button>

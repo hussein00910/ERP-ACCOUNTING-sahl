@@ -1,4 +1,4 @@
-import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, Boxes, ClipboardList, FileUser, Handshake, Landmark, ListTree, NotebookPen, Package, PackageMinus, Percent, ReceiptText, Scale, ScrollText, Settings2, ShoppingCart, TrendingUp, Truck, Undo2, UsersRound, Warehouse } from "lucide-react";
+import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, Boxes, Building2, ClipboardList, FileUser, Handshake, Landmark, ListTree, NotebookPen, Package, PackageMinus, Percent, ReceiptText, Scale, ScrollText, Settings2, ShoppingCart, TrendingUp, Truck, Undo2, UsersRound, Warehouse } from "lucide-react";
 import { registerScreen } from "../shell/registry";
 import { AuditScreen } from "./admin/AuditScreen";
 import { UsersScreen } from "./admin/UsersScreen";
@@ -9,6 +9,7 @@ import { PurchaseReturnScreen, SaleReturnScreen } from "./invoices/ReturnScreen"
 import { StockScreen } from "./invoices/StockScreen";
 import { VatReportScreen } from "./invoices/VatReportScreen";
 import { JournalScreen } from "./journal/JournalScreen";
+import { CompanyScreen } from "./masters/CompanyScreen";
 import { ItemsScreen } from "./masters/ItemsScreen";
 import { CustomersScreen, SuppliersScreen } from "./masters/PartiesScreen";
 import { PostingSettingsScreen } from "./masters/PostingSettingsScreen";
@@ -41,4 +42,5 @@ registerScreen({ id: "balance-sheet", titleKey: "screen.balanceSheet", icon: Lan
 registerScreen({ id: "vat-report", titleKey: "screen.vatReport", icon: Percent, menu: "reports", component: VatReportScreen });
 registerScreen({ id: "users", titleKey: "screen.users", icon: UsersRound, menu: "admin", permission: "users.manage", component: UsersScreen });
 registerScreen({ id: "audit", titleKey: "screen.audit", icon: ScrollText, menu: "admin", permission: "audit.read", component: AuditScreen });
+registerScreen({ id: "company", titleKey: "screen.company", icon: Building2, menu: "admin", permission: "settings.manage", component: CompanyScreen });
 registerScreen({ id: "posting-settings", titleKey: "screen.postingSettings", icon: Settings2, menu: "admin", permission: "settings.manage", component: PostingSettingsScreen });

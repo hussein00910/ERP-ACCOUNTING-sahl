@@ -19,6 +19,7 @@
     "@tauri-apps/plugin-fs": "^2.8.0",
     "@tauri-apps/plugin-http": "^2.10.0",
     "lucide-react": "^1.88.0",
+    "qrcode-generator": "2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

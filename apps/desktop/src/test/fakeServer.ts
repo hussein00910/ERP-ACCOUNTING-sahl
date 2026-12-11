@@ -1,5 +1,5 @@
 import type { FetchFn } from "../api/client";
-import type { Account, Invoice, InvoiceKind, InvoiceLine, Item, Party, PostingSetting, Warehouse } from "../api/client";
+import type { Account, Company, Invoice, InvoiceKind, InvoiceLine, Item, Party, PostingSetting, Warehouse } from "../api/client";
 
 export interface FakeServerOptions {
   password?: string;
@@ -38,6 +38,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   const items: Item[] = [];
   const warehouses: Warehouse[] = [{ id: 1, code: "01", name_ar: "المستودع الرئيسي", name_en: "Main warehouse", branch_id: 1, active: true }];
   const posting = new Map<string, string>();
+  const company: Company = { name_ar: "", name_en: null, vat_number: null, cr_number: null, street: null, building_no: null, district: null, city: null, postal_code: null, phone: null };
   const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases"];
   const invoices: Invoice[] = [];
   const invoiceNo: Record<InvoiceKind, number> = { sale: 0, sale_return: 0, purchase: 0, purchase_return: 0 };
@@ -107,6 +108,16 @@ export function fakeServer(opts: FakeServerOptions = {}) {
         .map((r) => ({ ...r, username: users.find((x) => x.id === r.user_id)?.username ?? null }));
       const page = rows.slice(0, limit);
       return json(200, { rows: page, next_before_id: rows.length > limit ? page[page.length - 1]!.id : null });
+    }
+    if (url.pathname === "/settings/company") {
+      if (method === "PUT") {
+        if (!permissions.includes("settings.manage")) return forbidden();
+        const c = body as Company;
+        if (!c.name_ar?.trim()) return err(422, "empty_company_name", "اسم المنشأة بالعربية مطلوب");
+        if (c.vat_number && !/^3\d{13}3$/.test(c.vat_number)) return err(422, "invalid_vat_number", "الرقم الضريبي غير صالح");
+        Object.assign(company, c, { name_ar: c.name_ar.trim() });
+      }
+      return json(200, company);
     }
     if (url.pathname === "/settings/posting") {
       if (method === "PUT") {
@@ -209,7 +220,8 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       }
       const sum = (f: "net" | "vat") => lines.reduce((a, l) => a + halalas(l[f]), 0n);
       const party = parties.find((p) => p.id === partyId);
-      const inv: Invoice = { id: invoices.length + 1, kind, number: ++invoiceNo[kind], date: body.date, payment: body.payment, party_id: partyId, party_name: party?.name_ar ?? null, party_vat_number: party?.vat_number ?? null, warehouse_id: original?.warehouse_id ?? body.warehouse_id ?? 1, original_id: original?.id ?? null, original_number: original?.number ?? null, party_ref: body.party_ref ?? null, memo: body.memo ?? "", net: decimal(sum("net")), vat: decimal(sum("vat")), total: decimal(sum("net") + sum("vat")), entry_id: nextEntry++, created_by: "admin", created_at: "2026-12-11T09:30:00Z", lines };
+      const inv: Invoice = { id: invoices.length + 1, kind, number: ++invoiceNo[kind], date: body.date, payment: body.payment, party_id: partyId, party_name: party?.name_ar ?? null, party_vat_number: party?.vat_number ?? null, warehouse_id: original?.warehouse_id ?? body.warehouse_id ?? 1, original_id: original?.id ?? null, original_number: original?.number ?? null, party_ref: body.party_ref ?? null, memo: body.memo ?? "", net: decimal(sum("net")), vat: decimal(sum("vat")), total: decimal(sum("net") + sum("vat")), entry_id: nextEntry++, created_by: "admin", created_at: "2026-12-11T09:30:00Z", issued_at: "2026-12-11T09:30:00Z", qr: null, lines };
+      if ((kind === "sale" || kind === "sale_return") && company.name_ar && company.vat_number) inv.qr = tlvQr([company.name_ar, company.vat_number, inv.issued_at, inv.total, inv.vat]);
       invoices.push(inv);
       return json(201, inv);
     }
@@ -466,6 +478,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     items,
     warehouses,
     posting,
+    company,
     accounts,
     invoices,
     /** Posts an entry directly, as if another user had: lines are [account, debit, credit] in decimal strings. */
@@ -477,6 +490,16 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       token = null;
     },
   };
+}
+
+/** ZATCA TLV (tags 1..5) in Base64, as the server builds it. */
+export function tlvQr(values: string[]): string {
+  const bytes: number[] = [];
+  values.forEach((v, i) => {
+    const b = new TextEncoder().encode(v);
+    bytes.push(i + 1, b.length, ...b);
+  });
+  return btoa(String.fromCharCode(...bytes));
 }
 
 export function acct(code: string, name_ar: string, kind: Account["kind"], parent_code: string | null, postable: boolean, extra: Partial<Account> = {}): Account {

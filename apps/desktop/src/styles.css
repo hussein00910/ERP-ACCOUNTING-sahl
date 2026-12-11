@@ -205,3 +205,38 @@ ul.error { margin: 0; padding-inline-start: 28px; }
 .invoice-detail dl { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 4px 12px; margin: 8px 0; font-size: 13px; }
 .invoice-detail dt { color: var(--grey-500); }
 .invoice-detail dd { margin: 0; }
+
+/* Company profile */
+.company-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px 18px; padding: 12px; max-width: 900px; }
+.company-form .field:first-child { grid-column: 1 / -1; max-width: 500px; }
+
+/* Printable tax invoice (ZATCA phase 1) */
+.print-root { position: fixed; inset: 0; z-index: 1000; overflow: auto; background: rgba(15, 23, 42, 0.55); padding: 16px; }
+.print-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 210mm; margin: 0 auto 10px; }
+.print-actions .error { color: #fff; background: var(--danger); padding: 4px 8px; border-radius: 4px; }
+.print-actions .warn { background: #fffbeb; padding: 4px 8px; border-radius: 4px; }
+.tax-sheet { max-width: 210mm; margin: 0 auto; background: #fff; color: #111; padding: 14mm 12mm; font-size: 12.5px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25); }
+.tax-sheet .en { color: #555; font-size: 0.85em; }
+.tax-top { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; border-block-end: 2px solid #111; padding-block-end: 10px; }
+.tax-top h2 { margin: 0 0 4px; font-size: 18px; }
+.tax-top .seller { display: flex; flex-direction: column; gap: 2px; }
+.tax-top .qr { width: 34mm; height: 34mm; flex: none; }
+.tax-top .qr svg { width: 100%; height: 100%; display: block; }
+.tax-title { text-align: center; font-size: 19px; margin: 12px 0; }
+.tax-sheet table { width: 100%; border-collapse: collapse; margin-block-end: 10px; }
+.tax-sheet th, .tax-sheet td { border: 1px solid #999; padding: 5px 6px; text-align: start; vertical-align: top; }
+.tax-sheet th { background: #f1f3f5; font-weight: 600; }
+.tax-sheet .num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tax-lines th { font-size: 11.5px; }
+.tax-totals { max-width: 120mm; margin-inline-start: auto; }
+.tax-totals tr.grand th, .tax-totals tr.grand td { font-weight: 700; font-size: 14px; background: #e7f0ff; }
+.tax-memo { color: #444; }
+@media print {
+  @page { size: A4; margin: 10mm; }
+  html, body.printing-invoice { background: #fff !important; }
+  body.printing-invoice > :not(.print-root) { display: none !important; }
+  .print-root { position: static; background: none; padding: 0; overflow: visible; }
+  .no-print { display: none !important; }
+  .tax-sheet { box-shadow: none; padding: 0; max-width: none; }
+  .tax-sheet th, .tax-totals tr.grand th, .tax-totals tr.grand td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

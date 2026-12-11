@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
-import { CheckCircle2, FilePlus2, Plus, Send, Trash2 } from "lucide-react";
+import { CheckCircle2, FilePlus2, Plus, Printer, Send, Trash2 } from "lucide-react";
 import type { Invoice, InvoiceLineInput, Item, Party, Payment, Warehouse } from "../../api/client";
 import { errorText } from "../../api/errors";
 import { useI18n } from "../../i18n/I18n";
@@ -7,6 +7,7 @@ import type { MessageKey } from "../../i18n/ar";
 import { formatMoney, normalizeDigits, parseMoney } from "../../lib/money";
 import { useActiveSession } from "../../session/Session";
 import { isValidDate, today } from "../journal/entry";
+import { TaxInvoice } from "./TaxInvoice";
 import { formatRate, halalas, lineAmounts, parseQty, qtyWire, rateBp, showMoney, sumAmounts, type LineAmounts } from "./calc";
 
 export type InvoiceSide = "sale" | "purchase";
@@ -99,6 +100,7 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
   const [busy, setBusy] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [posted, setPosted] = useState<Invoice | null>(null);
+  const [printing, setPrinting] = useState(false);
   const sale = side === "sale";
   const canPost = can(sale ? "sales.post" : "purchases.post");
 
@@ -359,8 +361,14 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
         <div className="posted" role="status">
           <CheckCircle2 size={18} aria-hidden />
           {t(sale ? "invoice.postedSale" : "invoice.postedPurchase")} {posted.number} — {t("invoice.total")} {formatMoney(halalas(posted.total))}
+          {sale && (
+            <button type="button" className="btn" onClick={() => setPrinting(true)}>
+              <Printer size={16} aria-hidden /> {t("tax.printInvoice")}
+            </button>
+          )}
         </div>
       )}
+      {posted && printing && <TaxInvoice invoice={posted} onClose={() => setPrinting(false)} />}
 
       <div className="actions-bar">
         <button type="submit" className="btn primary" disabled={busy}>

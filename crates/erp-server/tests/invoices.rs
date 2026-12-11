@@ -473,11 +473,8 @@ async fn sales_carry_the_zatca_qr_once_the_company_is_set(pool: PgPool) {
     )
     .await;
     let issued = inv["issued_at"].as_str().unwrap();
-    // The invoice date in Riyadh time, written in UTC.
-    assert!(
-        issued.starts_with("2026-12-10T") || issued.starts_with("2026-12-09T"),
-        "{issued}"
-    );
+    // The moment the invoice was posted, in UTC.
+    assert_eq!(issued, inv["created_at"].as_str().unwrap());
     assert!(issued.ends_with('Z') && issued.len() == 20, "{issued}");
     let values = decode_qr(inv["qr"].as_str().unwrap());
     assert_eq!(
