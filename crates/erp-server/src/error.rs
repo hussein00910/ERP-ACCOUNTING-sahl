@@ -114,6 +114,22 @@ fn unprocessable_message(code: &str) -> &'static str {
         }
         "invalid_tz_offset" => "فرق التوقيت غير صالح",
         "invalid_action" => "اسم العملية غير صالح",
+        // Master data and posting settings (masters.rs).
+        "invalid_vat_number" => "الرقم الضريبي غير صالح: 15 رقمًا يبدأ وينتهي بالرقم 3",
+        "invalid_quantity" => "الكمية غير صالحة: رقم موجب بثلاث خانات عشرية على الأكثر",
+        "invalid_vat_rate" => "نسبة الضريبة غير صالحة: من 0 إلى 100 بخانتين عشريتين على الأكثر",
+        "invalid_unit" => "اسم الوحدة غير صالح",
+        "invalid_barcode" => "الباركود غير صالح",
+        "invalid_phone" => "رقم الهاتف غير صالح",
+        "invalid_address" => "العنوان غير صالح",
+        "unknown_setting" => "إعداد الترحيل غير معروف",
+        "setting_kind_mismatch" => "نوع الحساب لا يناسب هذا الإعداد",
+        "setting_needs_group" => "هذا الإعداد يحتاج حسابًا رئيسيًا (مجموعة) لا حسابًا فرعيًا",
+        "setting_missing" => {
+            "إعدادات الترحيل غير مكتملة: حدّد الحسابات المطلوبة في شاشة إعدادات الترحيل"
+        }
+        "group_not_configured" => "لم يُحدَّد الحساب الرئيسي للعملاء أو الموردين في إعدادات الترحيل",
+        "group_full" => "امتلأ الحساب الرئيسي: لا يتسع لحسابات فرعية جديدة (9999 حسابًا)",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -128,6 +144,7 @@ fn conflict_message(code: &str) -> &'static str {
         "cannot_reverse_reversal" => "هذا القيد هو قيد عكسي بنفسه، ولا يمكن عكسه",
         "backup_running" => "توجد عملية نسخ احتياطي قيد التنفيذ بالفعل",
         "duplicate_username" => "اسم المستخدم مستخدم من قبل",
+        "duplicate_item" => "رمز الصنف أو الباركود مستخدم من قبل",
         _ => CONFLICT_FALLBACK,
     }
 }
@@ -204,6 +221,19 @@ mod tests {
             "last_admin",
             "invalid_tz_offset",
             "invalid_action",
+            "invalid_vat_number",
+            "invalid_quantity",
+            "invalid_vat_rate",
+            "invalid_unit",
+            "invalid_barcode",
+            "invalid_phone",
+            "invalid_address",
+            "unknown_setting",
+            "setting_kind_mismatch",
+            "setting_needs_group",
+            "setting_missing",
+            "group_not_configured",
+            "group_full",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -225,6 +255,7 @@ mod tests {
             "cannot_reverse_reversal",
             "backup_running",
             "duplicate_username",
+            "duplicate_item",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

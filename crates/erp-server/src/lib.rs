@@ -8,6 +8,7 @@ pub mod backup;
 pub mod error;
 pub mod journal;
 pub mod json;
+pub mod masters;
 pub mod reports;
 pub mod state;
 pub mod users;
