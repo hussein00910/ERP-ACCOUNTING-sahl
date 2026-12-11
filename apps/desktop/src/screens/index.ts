@@ -1,5 +1,7 @@
-import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, FileUser, Landmark, ListTree, NotebookPen, Scale, TrendingUp } from "lucide-react";
+import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, FileUser, Landmark, ListTree, NotebookPen, Scale, ScrollText, TrendingUp, UsersRound } from "lucide-react";
 import { registerScreen } from "../shell/registry";
+import { AuditScreen } from "./admin/AuditScreen";
+import { UsersScreen } from "./admin/UsersScreen";
 import { ChartScreen } from "./chart/ChartScreen";
 import { JournalScreen } from "./journal/JournalScreen";
 import { BalanceSheetScreen, IncomeStatementScreen } from "./reports/FinancialScreens";
@@ -16,3 +18,5 @@ registerScreen({ id: "account-statement", titleKey: "screen.accountStatement", i
 registerScreen({ id: "general-ledger", titleKey: "screen.generalLedger", icon: BookOpenText, menu: "reports", component: GeneralLedgerScreen });
 registerScreen({ id: "income-statement", titleKey: "screen.incomeStatement", icon: TrendingUp, menu: "reports", toolbar: true, component: IncomeStatementScreen });
 registerScreen({ id: "balance-sheet", titleKey: "screen.balanceSheet", icon: Landmark, menu: "reports", component: BalanceSheetScreen });
+registerScreen({ id: "users", titleKey: "screen.users", icon: UsersRound, menu: "admin", permission: "users.manage", component: UsersScreen });
+registerScreen({ id: "audit", titleKey: "screen.audit", icon: ScrollText, menu: "admin", permission: "audit.read", component: AuditScreen });

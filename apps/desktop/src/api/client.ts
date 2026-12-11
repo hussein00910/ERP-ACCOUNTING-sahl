@@ -76,7 +76,63 @@ export interface NewVoucher {
 
 export interface Me {
   id: number;
+  /** Sent by servers from the user-management release on. */
+  username?: string;
+  role?: string;
   permissions: string[];
+}
+
+export interface UserRow {
+  id: number;
+  username: string;
+  role: string;
+  active: boolean;
+  /** UTC, e.g. "2026-12-11T09:30:00Z". */
+  created_at: string;
+}
+
+export interface Role {
+  name: string;
+  permissions: string[];
+}
+
+export interface NewUser {
+  username: string;
+  password: string;
+  role: string;
+}
+
+export interface UserChange {
+  role?: string;
+  active?: boolean;
+  password?: string;
+}
+
+export interface AuditRow {
+  id: number;
+  /** UTC, e.g. "2026-12-11T09:30:00Z". */
+  at: string;
+  user_id: number | null;
+  username: string | null;
+  action: string;
+  target_type: string;
+  target_id: number | null;
+  details: Record<string, unknown>;
+}
+
+export interface AuditPage {
+  rows: AuditRow[];
+  /** Pass as `before_id` for the next (older) page; null on the last page. */
+  next_before_id: number | null;
+}
+
+export interface AuditFilter {
+  from?: string;
+  to?: string;
+  user_id?: string;
+  /** Exact action, or a prefix ending in "." such as "user.". */
+  action?: string;
+  before_id?: string;
 }
 
 /** Trims a trailing slash and checks the scheme. Returns null when invalid. */
@@ -273,6 +329,28 @@ export class ApiClient {
 
   me(): Promise<Me> {
     return this.request<Me>("GET", "/auth/me");
+  }
+
+  listUsers(): Promise<UserRow[]> {
+    return this.request<UserRow[]>("GET", "/users");
+  }
+
+  listRoles(): Promise<Role[]> {
+    return this.request<Role[]>("GET", "/roles");
+  }
+
+  createUser(input: NewUser): Promise<{ id: number }> {
+    return this.request<{ id: number }>("POST", "/users", input);
+  }
+
+  updateUser(id: number, change: UserChange): Promise<{ id: number }> {
+    return this.request<{ id: number }>("PATCH", `/users/${id}`, change);
+  }
+
+  /** One page of the audit log, newest first. Dates are local days of this computer. */
+  auditLog(filter: AuditFilter = {}): Promise<AuditPage> {
+    const tz_offset = String(-new Date().getTimezoneOffset());
+    return this.request<AuditPage>("GET", "/audit" + query({ ...filter, tz_offset }));
   }
 
   listAccounts(): Promise<Account[]> {

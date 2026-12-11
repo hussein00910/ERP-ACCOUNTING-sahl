@@ -30,6 +30,12 @@ const EN: Record<string, string> = {
   same_account: "The cash or bank account and the counter account must be different",
   not_found: "Not found",
   invalid_body: "The data sent is invalid or incomplete",
+  invalid_username: "Invalid username: 3 to 64 characters, no spaces",
+  weak_password: "Weak password: at least 12 characters",
+  unknown_role: "The role does not exist",
+  last_admin: "Not allowed: at least one active user must keep the right to manage users",
+  duplicate_username: "This username is already used",
+  invalid_range: "The start date cannot be after the end date",
 };
 
 export function errorText(err: unknown, lang: Lang, t: (k: MessageKey) => string): string {

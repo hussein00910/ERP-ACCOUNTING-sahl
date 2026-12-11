@@ -2,7 +2,7 @@ import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { MessageKey } from "../i18n/ar";
 
-export type MenuId = "accounts" | "reports";
+export type MenuId = "accounts" | "reports" | "admin";
 
 export interface ScreenDef {
   id: string;
@@ -11,6 +11,8 @@ export interface ScreenDef {
   menu: MenuId;
   /** Shown on the toolbar as well as in the menu. */
   toolbar?: boolean;
+  /** Hidden from menus and the toolbar for users without this permission. */
+  permission?: string;
   component: ComponentType;
 }
 

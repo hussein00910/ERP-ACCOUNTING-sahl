@@ -22,6 +22,15 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   let nextEntry = 1;
   const voucherNo = { receipt: 0, payment: 0 };
   const calls: { method: string; path: string; body: unknown }[] = [];
+  type FakeUser = { id: number; username: string; role: string; active: boolean; created_at: string; password: string };
+  const users: FakeUser[] = [{ id: 1, username: "admin", role: "admin", active: true, created_at: "2026-12-01T08:00:00Z", password }];
+  const roles = [
+    { name: "admin", permissions: ["accounts.write", "audit.read", "journal.post", "users.manage"] },
+    { name: "accountant", permissions: ["journal.post", "reports.read"] },
+  ];
+  const audit: { id: number; at: string; user_id: number | null; action: string; target_type: string; target_id: number | null; details: Record<string, unknown> }[] = [];
+  const log = (action: string, target_id: number | null, details: Record<string, unknown> = {}) =>
+    audit.push({ id: audit.length + 1, at: "2026-12-11T09:30:00Z", user_id: 1, action, target_type: "user", target_id, details });
 
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -40,7 +49,44 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       return json(200, { token });
     }
     if (!token || auth !== `Bearer ${token}`) return err(401, "unauthorized", "غير مصرح. يرجى تسجيل الدخول");
-    if (url.pathname === "/auth/me") return json(200, { id: 1, permissions });
+    if (url.pathname === "/auth/me") return json(200, { id: 1, username: "admin", role: "admin", permissions });
+    const forbidden = () => err(403, "forbidden", "ليست لديك صلاحية لتنفيذ هذا الإجراء");
+    if (url.pathname === "/users" || url.pathname === "/roles" || url.pathname.startsWith("/users/")) {
+      if (!permissions.includes("users.manage")) return forbidden();
+      if (url.pathname === "/roles") return json(200, roles);
+      if (url.pathname === "/users" && method === "GET") {
+        return json(200, users.map((u) => ({ id: u.id, username: u.username, role: u.role, active: u.active, created_at: u.created_at })).sort((a, b) => a.username.localeCompare(b.username)));
+      }
+      if (url.pathname === "/users" && method === "POST") {
+        if (String(body.password).trim().length < 12) return err(422, "weak_password", "كلمة المرور ضعيفة: يجب ألا تقل عن 12 حرفًا");
+        if (users.some((u) => u.username === body.username)) return err(409, "duplicate_username", "اسم المستخدم مستخدم من قبل");
+        const id = users.length + 1;
+        users.push({ id, username: body.username, role: body.role, active: true, created_at: "2026-12-11T09:30:00Z", password: body.password });
+        log("user.create", id, { username: body.username, role: body.role });
+        return json(201, { id });
+      }
+      const m = /^\/users\/(\d+)$/.exec(url.pathname);
+      const u = m && users.find((x) => x.id === Number(m[1]));
+      if (!u) return err(404, "not_found", "العنصر المطلوب غير موجود");
+      const next = { ...u, ...(body.role ? { role: body.role } : {}), ...(body.active !== undefined ? { active: body.active } : {}) };
+      const adminsLeft = users.map((x) => (x.id === u.id ? next : x)).filter((x) => x.active && x.role === "admin").length;
+      if (adminsLeft === 0) return err(422, "last_admin", "لا يمكن تنفيذ هذا التغيير: يجب أن يبقى مستخدم نشط واحد على الأقل يملك صلاحية إدارة المستخدمين");
+      Object.assign(u, next, body.password ? { password: body.password } : {});
+      log("user.update", u.id, { ...body, password: undefined, ...(body.password ? { password_changed: true } : {}) });
+      return json(200, { id: u.id });
+    }
+    if (url.pathname === "/audit") {
+      if (!permissions.includes("audit.read")) return forbidden();
+      const action = url.searchParams.get("action");
+      const before = Number(url.searchParams.get("before_id") ?? Infinity);
+      const limit = 2;
+      const rows = audit
+        .filter((r) => (!action || r.action === action) && r.id < before)
+        .reverse()
+        .map((r) => ({ ...r, username: users.find((x) => x.id === r.user_id)?.username ?? null }));
+      const page = rows.slice(0, limit);
+      return json(200, { rows: page, next_before_id: rows.length > limit ? page[page.length - 1]!.id : null });
+    }
     if (url.pathname === "/accounts" && method === "GET") {
       return json(200, [...accounts].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)));
     }
@@ -245,6 +291,8 @@ export function fakeServer(opts: FakeServerOptions = {}) {
 
   return {
     fetch,
+    users,
+    audit,
     calls,
     accounts,
     /** Posts an entry directly, as if another user had: lines are [account, debit, credit] in decimal strings. */

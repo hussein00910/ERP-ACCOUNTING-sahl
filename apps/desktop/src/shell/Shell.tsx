@@ -4,22 +4,24 @@ import { useI18n } from "../i18n/I18n";
 import type { MessageKey } from "../i18n/ar";
 import { useActiveSession, useSession } from "../session/Session";
 import { allScreens, getScreen, type MenuId } from "./registry";
+import { roleName } from "../screens/admin/roles";
 
 const MENUS: { id: MenuId; key: MessageKey }[] = [
   { id: "accounts", key: "menu.accounts" },
   { id: "reports", key: "menu.reports" },
+  { id: "admin", key: "menu.admin" },
 ];
 
 export function Shell() {
   const { t, toggleLang } = useI18n();
   const { logout } = useSession();
-  const { username, client } = useActiveSession();
+  const { username, client, can, me } = useActiveSession();
   const [tabs, setTabs] = useState<string[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [about, setAbout] = useState(false);
   const menubar = useRef<HTMLDivElement>(null);
-  const screens = allScreens();
+  const screens = allScreens().filter((s) => !s.permission || can(s.permission));
 
   useEffect(() => {
     if (!openMenu) return;
@@ -59,7 +61,7 @@ export function Shell() {
             <LogOut size={15} aria-hidden /> {t("shell.logout")}
           </button>
         </MenuButton>
-        {MENUS.map((m) => (
+        {MENUS.filter((m) => screens.some((s) => s.menu === m.id)).map((m) => (
           <MenuButton key={m.id} label={t(m.key)} id={m.id} openMenu={openMenu} setOpenMenu={setOpenMenu}>
             {screens
               .filter((s) => s.menu === m.id)
@@ -139,7 +141,8 @@ export function Shell() {
 
       <footer className="statusbar">
         <span>
-          {t("shell.user")}: <b>{username}</b>
+          {t("shell.user")}: <b>{me.username ?? username}</b>
+          {me.role && <> ({roleName(me.role, t)})</>}
         </span>
         <span>
           {t("shell.server")}: <bdi dir="ltr">{client.baseUrl}</bdi>
