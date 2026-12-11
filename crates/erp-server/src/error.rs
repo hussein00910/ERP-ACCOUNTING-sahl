@@ -105,6 +105,49 @@ fn unprocessable_message(code: &str) -> &'static str {
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
         // Backups (backup/).
         "backup_not_configured" => "النسخ الاحتياطي غير مُعدّ على السيرفر",
+        // Users and the audit log (users.rs). Limits mirror USERNAME_*_CHARS there.
+        "invalid_username" => "اسم المستخدم غير صالح: من 3 إلى 64 حرفًا، بلا مسافات ولا أحرف تحكم",
+        "weak_password" => "كلمة المرور ضعيفة: يجب ألا تقل عن 12 حرفًا",
+        "unknown_role" => "الدور غير موجود",
+        "last_admin" => {
+            "لا يمكن تنفيذ هذا التغيير: يجب أن يبقى مستخدم نشط واحد على الأقل يملك صلاحية إدارة المستخدمين"
+        }
+        "invalid_tz_offset" => "فرق التوقيت غير صالح",
+        "invalid_action" => "اسم العملية غير صالح",
+        // Master data and posting settings (masters.rs).
+        "invalid_party_kind" => "النوع غير صالح: عميل أو مورد",
+        "invalid_item_kind" => "نوع الصنف غير صالح: مخزني أو خدمة",
+        "invalid_vat_number" => "الرقم الضريبي غير صالح: 15 رقمًا يبدأ وينتهي بالرقم 3",
+        "invalid_quantity" => "الكمية غير صالحة: رقم موجب بثلاث خانات عشرية على الأكثر",
+        "invalid_vat_rate" => "نسبة الضريبة غير صالحة: من 0 إلى 100 بخانتين عشريتين على الأكثر",
+        "invalid_unit" => "اسم الوحدة غير صالح",
+        "invalid_barcode" => "الباركود غير صالح",
+        "invalid_phone" => "رقم الهاتف غير صالح",
+        "invalid_address" => "العنوان غير صالح",
+        "unknown_setting" => "إعداد الترحيل غير معروف",
+        "setting_kind_mismatch" => "نوع الحساب لا يناسب هذا الإعداد",
+        "setting_needs_group" => "هذا الإعداد يحتاج حسابًا رئيسيًا (مجموعة) لا حسابًا فرعيًا",
+        "setting_missing" => {
+            "إعدادات الترحيل غير مكتملة: حدّد الحسابات المطلوبة في شاشة إعدادات الترحيل"
+        }
+        "group_not_configured" => "لم يُحدَّد الحساب الرئيسي للعملاء أو الموردين في إعدادات الترحيل",
+        "group_full" => "امتلأ الحساب الرئيسي: لا يتسع لحسابات فرعية جديدة (9999 حسابًا)",
+        // Company profile (company.rs).
+        "empty_company_name" => "اسم المنشأة بالعربية مطلوب",
+        "invalid_company_name" => "اسم المنشأة غير صالح: 200 حرف على الأكثر ولا يتجاوز 255 بايت",
+        "invalid_company_field" => "قيمة غير صالحة في بيانات المنشأة: 100 حرف على الأكثر",
+        // Invoices and stock (invoices.rs).
+        "invalid_payment" => "طريقة الدفع غير صالحة (نقدي أو آجل)",
+        "invalid_ref" => "رقم فاتورة المورد غير صالح: 64 حرفًا على الأكثر",
+        "unknown_invoice" => "الفاتورة الأصلية غير موجودة",
+        "invalid_original" => "الفاتورة الأصلية لا تناسب هذا المرتجع",
+        "unknown_party" => "العميل أو المورد غير موجود أو موقوف",
+        "unknown_warehouse" => "المستودع غير موجود أو موقوف",
+        "party_required" => "الفاتورة الآجلة تحتاج عميلًا أو موردًا",
+        "unknown_item" => "الصنف غير موجود أو موقوف",
+        "invalid_discount" => "الخصم أكبر من قيمة السطر",
+        "return_exceeds" => "الكمية المرتجعة أكبر من المتبقي في الفاتورة الأصلية",
+        "insufficient_stock" => "الكمية غير متوفرة في المستودع",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -118,6 +161,10 @@ fn conflict_message(code: &str) -> &'static str {
         "already_reversed" => "تم عكس هذا القيد من قبل، ولا يمكن عكسه مرة أخرى",
         "cannot_reverse_reversal" => "هذا القيد هو قيد عكسي بنفسه، ولا يمكن عكسه",
         "backup_running" => "توجد عملية نسخ احتياطي قيد التنفيذ بالفعل",
+        "duplicate_username" => "اسم المستخدم مستخدم من قبل",
+        "duplicate_item" => "رمز الصنف أو الباركود مستخدم من قبل",
+        "duplicate_warehouse" => "رمز المستودع مستخدم من قبل",
+        "document_entry" => "هذا القيد صادر عن فاتورة ولا يُعكس يدويًا: استخدم المرتجع",
         _ => CONFLICT_FALLBACK,
     }
 }
@@ -188,6 +235,41 @@ mod tests {
             "invalid_format",
             "invalid_lang",
             "backup_not_configured",
+            "invalid_username",
+            "weak_password",
+            "unknown_role",
+            "last_admin",
+            "invalid_tz_offset",
+            "invalid_action",
+            "invalid_party_kind",
+            "invalid_item_kind",
+            "invalid_vat_number",
+            "invalid_quantity",
+            "invalid_vat_rate",
+            "invalid_unit",
+            "invalid_barcode",
+            "invalid_phone",
+            "invalid_address",
+            "unknown_setting",
+            "setting_kind_mismatch",
+            "setting_needs_group",
+            "setting_missing",
+            "group_not_configured",
+            "group_full",
+            "empty_company_name",
+            "invalid_company_name",
+            "invalid_company_field",
+            "invalid_payment",
+            "invalid_ref",
+            "unknown_invoice",
+            "invalid_original",
+            "unknown_party",
+            "unknown_warehouse",
+            "party_required",
+            "unknown_item",
+            "invalid_discount",
+            "return_exceeds",
+            "insufficient_stock",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -208,6 +290,10 @@ mod tests {
             "already_reversed",
             "cannot_reverse_reversal",
             "backup_running",
+            "duplicate_username",
+            "duplicate_item",
+            "duplicate_warehouse",
+            "document_entry",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

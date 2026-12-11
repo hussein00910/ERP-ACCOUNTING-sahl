@@ -1,17 +1,18 @@
 use axum::{
     Extension, Json, Router,
     extract::State,
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use serde_json::{Value, json};
 
 use crate::{
     accounts, auth,
     backup::{self, BackupHandle},
+    company,
     error::ApiError,
-    journal, reports,
+    invoices, journal, masters, reports,
     state::AppState,
-    vouchers,
+    users, vouchers,
 };
 
 /// Builds the application router with backups not configured.
@@ -39,6 +40,33 @@ pub fn router_with(state: AppState, backup: BackupHandle) -> Router {
         .route("/reports/balance-sheet", get(reports::balance_sheet))
         .route("/vouchers/receipt", post(vouchers::receipt))
         .route("/vouchers/payment", post(vouchers::payment))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}", patch(users::update))
+        .route("/roles", get(users::roles))
+        .route("/audit", get(users::audit_log))
+        .route(
+            "/settings/posting",
+            get(masters::get_settings).put(masters::put_settings),
+        )
+        .route("/settings/company", get(company::get).put(company::put))
+        .route(
+            "/parties",
+            get(masters::list_parties).post(masters::create_party),
+        )
+        .route("/parties/{id}", patch(masters::update_party))
+        .route(
+            "/warehouses",
+            get(masters::list_warehouses).post(masters::create_warehouse),
+        )
+        .route(
+            "/items",
+            get(masters::list_items).post(masters::create_item),
+        )
+        .route("/items/{id}", patch(masters::update_item))
+        .route("/invoices", get(invoices::list).post(invoices::create))
+        .route("/invoices/{id}", get(invoices::get))
+        .route("/stock", get(invoices::stock))
+        .route("/reports/vat", get(invoices::vat_report))
         .route("/backups", get(backup::api::list).post(backup::api::run))
         .layer(Extension(backup))
         .with_state(state)

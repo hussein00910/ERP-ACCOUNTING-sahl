@@ -5,11 +5,15 @@ pub mod app;
 pub mod audit;
 pub mod auth;
 pub mod backup;
+pub mod company;
 pub mod error;
+pub mod invoices;
 pub mod journal;
 pub mod json;
+pub mod masters;
 pub mod reports;
 pub mod state;
+pub mod users;
 pub mod vouchers;
 
 pub use app::{router, router_with};

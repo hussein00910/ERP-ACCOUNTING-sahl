@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server (Rust + PostgreSQL)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp
+          POSTGRES_DB: erp
+          # The erp-backup CLI tests put a made-up password in the target URL to prove it never
+          # leaks, so they need a server that trusts connections. This database exists only for CI.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U erp"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # sqlx::test creates a throwaway database per test, so this user must be able to create databases (the image's superuser can).
+      DATABASE_URL: postgres://erp:erp@127.0.0.1:5432/erp
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: PostgreSQL client tools for the backup tests (pg_dump, pg_restore, psql)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  desktop:
+    name: Desktop client (React + TypeScript)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  windows-installer:
+    name: Windows installer (Tauri)
+    runs-on: windows-latest
+    needs: desktop
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: npm ci
+      # Builds the web client (beforeBuildCommand), then the app and its NSIS setup .exe.
+      - run: npx tauri build --bundles nsis
+      - name: Install silently and check the app is there
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA" -Recurse -Filter "*.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.DirectoryName -like "*Sahl ERP*" -and $_.Name -notlike "uninstall*" } | Select-Object -First 1
+          if (-not $exe) { throw "the installer did not install the app" }
+          Write-Host "Installed: $($exe.FullName)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sahl-erp-windows-installer
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-server:
+    name: Windows server package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p erp-server
+      - name: Package the server with its start script and instructions
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/erp-server.exe dist/
+          Copy-Item packaging/windows-server/* dist/
+      # Run the packaged server exactly as a user would: start-server.bat with typed answers
+      # (PostgreSQL password, a too-short admin password, then a valid one), then log in.
+      - name: Smoke test start-server.bat on Windows
+        shell: pwsh
+        run: |
+          $svc = Get-Service -Name "postgresql*" | Select-Object -First 1
+          Set-Service -Name $svc.Name -StartupType Manual
+          Start-Service -Name $svc.Name
+          Get-ChildItem "$env:ProgramFiles\PostgreSQL" | Format-Table Name
+          $pg = if ($env:PGPASSWORD) { $env:PGPASSWORD } else { "root" }
+          Write-Host "Runner PGPASSWORD set: $([bool]$env:PGPASSWORD); PGBIN: $env:PGBIN"
+          $env:PGPASSWORD = $pg
+          $pgbin = if ($env:PGBIN) { $env:PGBIN } else { (Get-ChildItem "$env:ProgramFiles\PostgreSQL\*\bin\psql.exe" | Select-Object -Last 1).DirectoryName }
+          & "$pgbin\psql.exe" -w -h 127.0.0.1 -U postgres -d postgres -c "select version()"
+          if ($LASTEXITCODE -ne 0) { throw "cannot reach the runner's PostgreSQL with the expected password" }
+          Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          Copy-Item dist/* smoke/
+          "$pg`r`nshort123`r`nsmoke-admin-password-1`r`n" | Set-Content smoke/input.txt -NoNewline
+          Start-Process cmd -ArgumentList '/c', 'start-server.bat < input.txt > server.log 2>&1' -WorkingDirectory smoke
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try { Invoke-RestMethod http://127.0.0.1:8080/health | Out-Null; $ok = $true; break } catch { Start-Sleep 2 }
+          }
+          Get-Content smoke/server.log
+          if (Test-Path smoke/config.bat) {
+            $cfg = Get-Content smoke/config.bat -Raw
+            Write-Host "config.bat matches the typed password: $($cfg.Trim() -eq "set PGPASSWORD=$pg"); length $($cfg.Length) (expected $(("set PGPASSWORD=$pg").Length + 2))"
+          }
+          if (-not $ok) { throw "the server did not start" }
+          if (-not (Select-String -Path smoke/server.log -Pattern "Too short" -Quiet)) { throw "a short admin password was not rejected" }
+          $login = Invoke-RestMethod -Method Post http://127.0.0.1:8080/auth/login -ContentType 'application/json' -Body '{"username":"admin","password":"smoke-admin-password-1"}'
+          if (-not $login.token) { throw "login failed" }
+          $tb = Invoke-RestMethod http://127.0.0.1:8080/reports/trial-balance -Headers @{ Authorization = "Bearer $($login.token)" }
+          $tb | ConvertTo-Json -Depth 4
+          Write-Host "Windows smoke test passed: server started, admin logged in, trial balance answered."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sahl-erp-windows-server
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
