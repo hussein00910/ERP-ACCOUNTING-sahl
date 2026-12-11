@@ -57,7 +57,7 @@ async fn posting_settings_are_validated_and_listed(pool: PgPool) {
     let (status, body) = call(&s, "GET", "/settings/posting", Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     let rows = body.as_array().unwrap();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     assert!(rows.iter().all(|r| r["account_code"].is_null()));
 
     for (req, code) in [

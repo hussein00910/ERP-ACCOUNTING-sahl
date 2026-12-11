@@ -9,7 +9,7 @@ use crate::{
     accounts, auth,
     backup::{self, BackupHandle},
     error::ApiError,
-    journal, masters, reports,
+    invoices, journal, masters, reports,
     state::AppState,
     users, vouchers,
 };
@@ -61,6 +61,10 @@ pub fn router_with(state: AppState, backup: BackupHandle) -> Router {
             get(masters::list_items).post(masters::create_item),
         )
         .route("/items/{id}", patch(masters::update_item))
+        .route("/invoices", get(invoices::list).post(invoices::create))
+        .route("/invoices/{id}", get(invoices::get))
+        .route("/stock", get(invoices::stock))
+        .route("/reports/vat", get(invoices::vat_report))
         .route("/backups", get(backup::api::list).post(backup::api::run))
         .layer(Extension(backup))
         .with_state(state)

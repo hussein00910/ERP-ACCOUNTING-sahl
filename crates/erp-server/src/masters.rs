@@ -128,7 +128,7 @@ fn unique_error(err: sqlx::Error, code: &'static str) -> ApiError {
 /// The setting keys, the account kind each needs and whether it must be a
 /// group (customers and suppliers get sub-accounts under it) or a postable
 /// account.
-const SETTINGS: [(&str, &str, bool); 9] = [
+const SETTINGS: [(&str, &str, bool); 10] = [
     ("customers_group", "asset", true),
     ("suppliers_group", "liability", true),
     ("cash", "asset", false),
@@ -138,6 +138,7 @@ const SETTINGS: [(&str, &str, bool); 9] = [
     ("vat_input", "asset", false),
     ("inventory", "asset", false),
     ("cogs", "expense", false),
+    ("purchases", "expense", false),
 ];
 
 #[derive(Serialize, sqlx::FromRow)]

@@ -130,6 +130,18 @@ fn unprocessable_message(code: &str) -> &'static str {
         }
         "group_not_configured" => "لم يُحدَّد الحساب الرئيسي للعملاء أو الموردين في إعدادات الترحيل",
         "group_full" => "امتلأ الحساب الرئيسي: لا يتسع لحسابات فرعية جديدة (9999 حسابًا)",
+        // Invoices and stock (invoices.rs).
+        "invalid_payment" => "طريقة الدفع غير صالحة (نقدي أو آجل)",
+        "invalid_ref" => "رقم فاتورة المورد غير صالح: 64 حرفًا على الأكثر",
+        "unknown_invoice" => "الفاتورة الأصلية غير موجودة",
+        "invalid_original" => "الفاتورة الأصلية لا تناسب هذا المرتجع",
+        "unknown_party" => "العميل أو المورد غير موجود أو موقوف",
+        "unknown_warehouse" => "المستودع غير موجود أو موقوف",
+        "party_required" => "الفاتورة الآجلة تحتاج عميلًا أو موردًا",
+        "unknown_item" => "الصنف غير موجود أو موقوف",
+        "invalid_discount" => "الخصم أكبر من قيمة السطر",
+        "return_exceeds" => "الكمية المرتجعة أكبر من المتبقي في الفاتورة الأصلية",
+        "insufficient_stock" => "الكمية غير متوفرة في المستودع",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -145,6 +157,7 @@ fn conflict_message(code: &str) -> &'static str {
         "backup_running" => "توجد عملية نسخ احتياطي قيد التنفيذ بالفعل",
         "duplicate_username" => "اسم المستخدم مستخدم من قبل",
         "duplicate_item" => "رمز الصنف أو الباركود مستخدم من قبل",
+        "document_entry" => "هذا القيد صادر عن فاتورة ولا يُعكس يدويًا: استخدم المرتجع",
         _ => CONFLICT_FALLBACK,
     }
 }
@@ -234,6 +247,17 @@ mod tests {
             "setting_missing",
             "group_not_configured",
             "group_full",
+            "invalid_payment",
+            "invalid_ref",
+            "unknown_invoice",
+            "invalid_original",
+            "unknown_party",
+            "unknown_warehouse",
+            "party_required",
+            "unknown_item",
+            "invalid_discount",
+            "return_exceeds",
+            "insufficient_stock",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -256,6 +280,7 @@ mod tests {
             "backup_running",
             "duplicate_username",
             "duplicate_item",
+            "document_entry",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

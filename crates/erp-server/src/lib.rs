@@ -6,6 +6,7 @@ pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod error;
+pub mod invoices;
 pub mod journal;
 pub mod json;
 pub mod masters;
