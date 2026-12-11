@@ -130,6 +130,10 @@ fn unprocessable_message(code: &str) -> &'static str {
         }
         "group_not_configured" => "لم يُحدَّد الحساب الرئيسي للعملاء أو الموردين في إعدادات الترحيل",
         "group_full" => "امتلأ الحساب الرئيسي: لا يتسع لحسابات فرعية جديدة (9999 حسابًا)",
+        // Company profile (company.rs).
+        "empty_company_name" => "اسم المنشأة بالعربية مطلوب",
+        "invalid_company_name" => "اسم المنشأة غير صالح: 200 حرف على الأكثر ولا يتجاوز 255 بايت",
+        "invalid_company_field" => "قيمة غير صالحة في بيانات المنشأة: 100 حرف على الأكثر",
         // Invoices and stock (invoices.rs).
         "invalid_payment" => "طريقة الدفع غير صالحة (نقدي أو آجل)",
         "invalid_ref" => "رقم فاتورة المورد غير صالح: 64 حرفًا على الأكثر",
@@ -247,6 +251,9 @@ mod tests {
             "setting_missing",
             "group_not_configured",
             "group_full",
+            "empty_company_name",
+            "invalid_company_name",
+            "invalid_company_field",
             "invalid_payment",
             "invalid_ref",
             "unknown_invoice",

@@ -5,6 +5,7 @@ pub mod app;
 pub mod audit;
 pub mod auth;
 pub mod backup;
+pub mod company;
 pub mod error;
 pub mod invoices;
 pub mod journal;

@@ -399,3 +399,113 @@ async fn posting_needs_the_kind_permission(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::CREATED);
 }
+
+/// Decodes the ZATCA TLV QR payload into its five values.
+fn decode_qr(qr: &str) -> Vec<String> {
+    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bits: u32 = 0;
+    let mut nbits = 0;
+    let mut bytes = Vec::new();
+    for c in qr.chars().filter(|&c| c != '=') {
+        bits = (bits << 6) | ALPHABET.find(c).unwrap() as u32;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            bytes.push((bits >> nbits) as u8);
+            bits &= (1 << nbits) - 1;
+        }
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        assert_eq!(usize::from(bytes[i]), out.len() + 1, "tags 1..5 in order");
+        let len = usize::from(bytes[i + 1]);
+        out.push(String::from_utf8(bytes[i + 2..i + 2 + len].to_vec()).unwrap());
+        i += 2 + len;
+    }
+    out
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn sales_carry_the_zatca_qr_once_the_company_is_set(pool: PgPool) {
+    let s = setup(&pool).await;
+    let sale = post(
+        &s,
+        json!({ "kind": "sale", "date": "2026-12-10", "payment": "cash",
+                "lines": [{ "item_id": s.service, "qty": "2", "price": "50" }] }),
+    )
+    .await;
+    // No company profile yet: no QR.
+    assert!(sale["qr"].is_null(), "{sale}");
+
+    let (status, body) = call(&s, "PUT", "/settings/company", json!({ "name_ar": "  " })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "empty_company_name");
+    let (status, body) = call(
+        &s,
+        "PUT",
+        "/settings/company",
+        json!({ "name_ar": "مؤسسة سهل", "vat_number": "123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "invalid_vat_number");
+    let (status, body) = call(
+        &s,
+        "PUT",
+        "/settings/company",
+        json!({ "name_ar": " مؤسسة سهل ", "name_en": "Sahl Est.", "vat_number": "310122393500003",
+                "city": "الرياض", "postal_code": "12345", "street": "" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name_ar"], "مؤسسة سهل");
+    assert!(body["street"].is_null());
+    let (_, got) = call(&s, "GET", "/settings/company", Value::Null).await;
+    assert_eq!(got["city"], "الرياض");
+    assert_eq!(count_audit(&pool, "settings.company").await, 1);
+
+    let id = sale["id"].as_i64().unwrap();
+    let uri = format!("/invoices/{id}");
+    let (_, inv) = send(
+        &s.app,
+        json_request("GET", &uri, Some(&s.admin), &Value::Null),
+    )
+    .await;
+    let issued = inv["issued_at"].as_str().unwrap();
+    // The invoice date in Riyadh time, written in UTC.
+    assert!(
+        issued.starts_with("2026-12-10T") || issued.starts_with("2026-12-09T"),
+        "{issued}"
+    );
+    assert!(issued.ends_with('Z') && issued.len() == 20, "{issued}");
+    let values = decode_qr(inv["qr"].as_str().unwrap());
+    assert_eq!(
+        values,
+        vec!["مؤسسة سهل", "310122393500003", issued, "115.00", "15.00"]
+    );
+
+    // Purchases are not ours to stamp.
+    let purchase = post(
+        &s,
+        json!({ "kind": "purchase", "date": "2026-12-10", "payment": "cash",
+                "lines": [{ "item_id": s.service, "qty": "1", "price": "5" }] }),
+    )
+    .await;
+    assert!(purchase["qr"].is_null());
+
+    // Only settings.manage may change the profile.
+    create_user(&pool, "huda", "h-pass-123", "accountant", true).await;
+    let token = login_token(&s.app, "huda", "h-pass-123").await;
+    let (status, _) = send(
+        &s.app,
+        json_request(
+            "PUT",
+            "/settings/company",
+            Some(&token),
+            &json!({ "name_ar": "x" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::{
     accounts, auth,
     backup::{self, BackupHandle},
+    company,
     error::ApiError,
     invoices, journal, masters, reports,
     state::AppState,
@@ -47,6 +48,7 @@ pub fn router_with(state: AppState, backup: BackupHandle) -> Router {
             "/settings/posting",
             get(masters::get_settings).put(masters::put_settings),
         )
+        .route("/settings/company", get(company::get).put(company::put))
         .route(
             "/parties",
             get(masters::list_parties).post(masters::create_party),

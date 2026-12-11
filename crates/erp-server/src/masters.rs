@@ -69,7 +69,7 @@ fn code(raw: &str) -> Result<String, ApiError> {
 }
 
 /// KSA VAT registration number: 15 digits, the first and the last being 3.
-fn vat_number(raw: Option<String>) -> Result<Option<String>, ApiError> {
+pub(crate) fn vat_number(raw: Option<String>) -> Result<Option<String>, ApiError> {
     let s = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if let Some(v) = &s {
         let ok = v.len() == 15

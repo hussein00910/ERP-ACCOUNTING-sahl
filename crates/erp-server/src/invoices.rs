@@ -911,6 +911,12 @@ pub struct InvoiceOut {
     entry_id: i64,
     created_by: String,
     created_at: String,
+    /// Issue time for the tax invoice: the invoice date at the time of day
+    /// it was posted (Riyadh time), in UTC, as ZATCA's QR tag 3 wants it.
+    issued_at: String,
+    /// ZATCA phase-1 QR payload (Base64 TLV), on sales and sales returns
+    /// once the company profile has a name and a VAT number.
+    qr: Option<String>,
     lines: Vec<LineOut>,
 }
 
@@ -935,6 +941,7 @@ struct HeaderRow {
     entry_id: i64,
     created_by: String,
     created_at: String,
+    issued_at: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -962,7 +969,10 @@ macro_rules! select_header {
                 i.warehouse_id, i.original_id, o.number AS original_number, i.party_ref, i.memo,
                 i.net_halalas, i.vat_halalas, i.total_halalas, i.entry_id,
                 u.username AS created_by,
-                to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+                to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
+                to_char(((i.invoice_date + (i.created_at AT TIME ZONE 'Asia/Riyadh')::time)
+                          AT TIME ZONE 'Asia/Riyadh') AT TIME ZONE 'UTC',
+                        'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS issued_at
          FROM invoices i
          LEFT JOIN parties p ON p.id = i.party_id
          LEFT JOIN invoices o ON o.id = i.original_id
@@ -985,6 +995,23 @@ async fn load(state: &AppState, id: i64) -> Result<Option<InvoiceOut>, ApiError>
         .await?;
     let Some(h) = header else {
         return Ok(None);
+    };
+    let qr = if matches!(h.kind.as_str(), "sale" | "sale_return") {
+        let company = crate::company::load(&state.pool).await?;
+        company.vat_number.as_deref().and_then(|vat| {
+            if company.name_ar.is_empty() {
+                return None;
+            }
+            crate::company::zatca_qr(
+                &company.name_ar,
+                vat,
+                &h.issued_at,
+                &money(h.total_halalas),
+                &money(h.vat_halalas),
+            )
+        })
+    } else {
+        None
     };
     let rows: Vec<LineRow> = sqlx::query_as(
         "SELECT l.line_no, l.item_id, it.code, it.name_ar, it.name_en, it.unit_ar, l.qty_milli,
@@ -1020,6 +1047,8 @@ async fn load(state: &AppState, id: i64) -> Result<Option<InvoiceOut>, ApiError>
         entry_id: h.entry_id,
         created_by: h.created_by,
         created_at: h.created_at,
+        issued_at: h.issued_at,
+        qr,
         lines: rows
             .into_iter()
             .map(|r| LineOut {
