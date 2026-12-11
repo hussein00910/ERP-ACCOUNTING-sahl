@@ -18,8 +18,10 @@ const PERMISSIONS: Record<string, MessageKey> = {
   "journal.post": "perm.journal.post",
   "journal.reverse": "perm.journal.reverse",
   "masters.write": "perm.masters.write",
+  "purchases.post": "perm.purchases.post",
   "reports.export": "perm.reports.export",
   "reports.read": "perm.reports.read",
+  "sales.post": "perm.sales.post",
   "settings.manage": "perm.settings.manage",
   "users.manage": "perm.users.manage",
 };
@@ -31,6 +33,7 @@ const ACTIONS: Record<string, MessageKey> = {
   "auth.login": "action.auth.login",
   "auth.login_failed": "action.auth.login_failed",
   "backup.run": "action.backup.run",
+  "invoice.post": "action.invoice.post",
   "item.create": "action.item.create",
   "item.update": "action.item.update",
   "journal.post": "action.journal.post",

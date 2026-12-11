@@ -52,6 +52,20 @@ const EN: Record<string, string> = {
   group_full: "The group account is full: no room for more sub-accounts (9999)",
   duplicate_item: "This item code or barcode is already used",
   unknown_branch: "The branch does not exist",
+  invalid_payment: "Invalid payment method (cash or credit)",
+  invalid_ref: "Invalid supplier invoice number: at most 64 characters",
+  too_many_lines: "Too many lines in one document",
+  unknown_invoice: "The original invoice does not exist",
+  invalid_original: "The original invoice does not fit this return",
+  unknown_party: "The customer or supplier does not exist or is inactive",
+  unknown_warehouse: "The warehouse does not exist or is inactive",
+  party_required: "A credit invoice needs a customer or supplier",
+  unknown_item: "The item does not exist or is inactive",
+  invalid_discount: "The discount is larger than the line amount",
+  return_exceeds: "The returned quantity is more than is left on the original invoice",
+  insufficient_stock: "Not enough stock in the warehouse",
+  amount_overflow: "The amount is too large",
+  document_entry: "This entry comes from an invoice and cannot be reversed by hand: use a return",
 };
 
 export function errorText(err: unknown, lang: Lang, t: (k: MessageKey) => string): string {

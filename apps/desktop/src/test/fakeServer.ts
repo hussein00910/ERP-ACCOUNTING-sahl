@@ -1,5 +1,5 @@
 import type { FetchFn } from "../api/client";
-import type { Account, Item, Party, PostingSetting, Warehouse } from "../api/client";
+import type { Account, Invoice, InvoiceKind, InvoiceLine, Item, Party, PostingSetting, Warehouse } from "../api/client";
 
 export interface FakeServerOptions {
   password?: string;
@@ -16,7 +16,13 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   let nextId = accounts.length + 1;
   type Line = { account: string; debit: bigint; credit: bigint };
   const entries = new Map<number, { date: string; reversed: boolean; reversal: boolean; lines: Line[] }>();
-  const halalas = (v: unknown) => (typeof v === "string" ? BigInt(v.replace(".", "")) : 0n);
+  const halalas = (v: unknown) => {
+    if (typeof v !== "string") return 0n;
+    const neg = v.startsWith("-");
+    const [w, f = ""] = v.replace("-", "").split(".");
+    const h = BigInt(w!) * 100n + BigInt(f.padEnd(2, "0"));
+    return neg ? -h : h;
+  };
   const decimal = (h: bigint) => `${h / 100n}.${(h % 100n).toString().padStart(2, "0")}`;
   const signedDecimal = (h: bigint) => (h < 0n ? "-" + decimal(-h) : decimal(h));
   let nextEntry = 1;
@@ -32,7 +38,17 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   const items: Item[] = [];
   const warehouses: Warehouse[] = [{ id: 1, code: "01", name_ar: "المستودع الرئيسي", name_en: "Main warehouse", branch_id: 1, active: true }];
   const posting = new Map<string, string>();
-  const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs"];
+  const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases"];
+  const invoices: Invoice[] = [];
+  const invoiceNo: Record<InvoiceKind, number> = { sale: 0, sale_return: 0, purchase: 0, purchase_return: 0 };
+  /** Stock per item: quantity in thousandths and value in halalas (one warehouse is enough for the UI tests). */
+  const stock = new Map<number, { qty: bigint; value: bigint }>();
+  const milli = (v: string) => {
+    const [w, f = ""] = v.split(".");
+    return BigInt(w!) * 1000n + BigInt(f.padEnd(3, "0"));
+  };
+  const qtyText = (m: bigint) => `${m / 1000n}.${(m % 1000n).toString().padStart(3, "0")}`;
+  const round = (a: bigint, b: bigint, d: bigint) => (a * b + d / 2n) / d;
   const audit: { id: number; at: string; user_id: number | null; action: string; target_type: string; target_id: number | null; details: Record<string, unknown> }[] = [];
   const log = (action: string, target_id: number | null, details: Record<string, unknown> = {}) =>
     audit.push({ id: audit.length + 1, at: "2026-12-11T09:30:00Z", user_id: 1, action, target_type: "user", target_id, details });
@@ -146,6 +162,98 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       if (!i) return err(404, "not_found", "العنصر المطلوب غير موجود");
       Object.assign(i, fields(body));
       return json(200, i);
+    }
+    if (url.pathname === "/invoices" && method === "POST") {
+      const kind = body.kind as InvoiceKind;
+      const perm = kind.startsWith("sale") ? "sales.post" : "purchases.post";
+      if (!permissions.includes(perm)) return forbidden();
+      const isReturn = kind.endsWith("_return");
+      const original = isReturn ? invoices.find((i) => i.id === body.original_id) : undefined;
+      if (isReturn && !original) return err(422, "unknown_invoice", "الفاتورة الأصلية غير موجودة");
+      const partyId: number | null = original ? original.party_id : (body.party_id ?? null);
+      if (body.payment === "credit" && !partyId) return err(422, "party_required", "الفاتورة الآجلة تحتاج عميلًا أو موردًا");
+      const lines: InvoiceLine[] = [];
+      for (const [n, l] of (body.lines as Record<string, unknown>[]).entries()) {
+        const q = milli(String(l.qty));
+        let item: Item | undefined;
+        let price: bigint, discount: bigint, net: bigint, vat: bigint, rate: string;
+        if (original) {
+          const o = original.lines.find((x) => x.line_no === l.original_line);
+          if (!o) return err(422, "invalid_line", "سطر غير صالح");
+          if (q > milli(o.qty) - milli(o.returned_qty)) return err(422, "return_exceeds", "الكمية المرتجعة أكبر من المتبقي في الفاتورة الأصلية");
+          item = items.find((i) => i.id === o.item_id);
+          price = halalas(o.price);
+          discount = round(halalas(o.discount), q, milli(o.qty));
+          net = round(halalas(o.net), q, milli(o.qty));
+          vat = round(halalas(o.vat), q, milli(o.qty));
+          rate = o.vat_rate;
+          o.returned_qty = qtyText(milli(o.returned_qty) + q);
+        } else {
+          item = items.find((i) => i.id === l.item_id && i.active);
+          if (!item) return err(422, "unknown_item", "الصنف غير موجود أو موقوف");
+          if (l.price === undefined && kind === "purchase") return err(422, "invalid_amount", "المبلغ غير صالح");
+          price = l.price === undefined ? halalas(item.sale_price) : halalas(l.price);
+          discount = l.discount === undefined ? 0n : halalas(l.discount);
+          net = round(q, price, 1000n) - discount;
+          rate = item.vat_rate;
+          vat = round(net, halalas(rate), 10000n);
+        }
+        if (item!.kind === "stock") {
+          const b = stock.get(item!.id) ?? { qty: 0n, value: 0n };
+          const out = kind === "sale" || kind === "purchase_return";
+          if (out && b.qty < q) return err(422, "insufficient_stock", "الكمية غير متوفرة في المستودع");
+          const cost = out ? (b.qty === q ? b.value : round(b.value, q, b.qty)) : net;
+          stock.set(item!.id, out ? { qty: b.qty - q, value: b.value - cost } : { qty: b.qty + q, value: b.value + cost });
+        }
+        lines.push({ line_no: n + 1, item_id: item!.id, item_code: item!.code, item_name_ar: item!.name_ar, item_name_en: item!.name_en, unit_ar: item!.unit_ar, qty: qtyText(q), price: decimal(price), discount: decimal(discount), net: decimal(net), vat_rate: rate, vat: decimal(vat), total: decimal(net + vat), returned_qty: "0.000", original_line: (l.original_line as number | undefined) ?? null });
+      }
+      const sum = (f: "net" | "vat") => lines.reduce((a, l) => a + halalas(l[f]), 0n);
+      const party = parties.find((p) => p.id === partyId);
+      const inv: Invoice = { id: invoices.length + 1, kind, number: ++invoiceNo[kind], date: body.date, payment: body.payment, party_id: partyId, party_name: party?.name_ar ?? null, party_vat_number: party?.vat_number ?? null, warehouse_id: original?.warehouse_id ?? body.warehouse_id ?? 1, original_id: original?.id ?? null, original_number: original?.number ?? null, party_ref: body.party_ref ?? null, memo: body.memo ?? "", net: decimal(sum("net")), vat: decimal(sum("vat")), total: decimal(sum("net") + sum("vat")), entry_id: nextEntry++, created_by: "admin", created_at: "2026-12-11T09:30:00Z", lines };
+      invoices.push(inv);
+      return json(201, inv);
+    }
+    if (url.pathname === "/invoices" && method === "GET") {
+      const p = url.searchParams;
+      const list = invoices
+        .filter((i) => (!p.get("kind") || i.kind === p.get("kind")) && (!p.get("from") || i.date >= p.get("from")!) && (!p.get("to") || i.date <= p.get("to")!))
+        .reverse()
+        .map(({ id, kind, number, date, payment, party_name, original_number, net, vat, total }) => ({ id, kind, number, date, payment, party_name, original_number, net, vat, total }));
+      return json(200, list);
+    }
+    const invoiceId = /^\/invoices\/(\d+)$/.exec(url.pathname);
+    if (invoiceId) {
+      const inv = invoices.find((i) => i.id === Number(invoiceId[1]));
+      return inv ? json(200, inv) : err(404, "not_found", "العنصر المطلوب غير موجود");
+    }
+    if (url.pathname === "/stock") {
+      return json(
+        200,
+        items
+          .filter((i) => i.kind === "stock" && i.active)
+          .map((i) => {
+            const b = stock.get(i.id) ?? { qty: 0n, value: 0n };
+            const min = milli(i.min_qty);
+            return { item_id: i.id, code: i.code, name_ar: i.name_ar, name_en: i.name_en, unit_ar: i.unit_ar, qty: qtyText(b.qty), value: decimal(b.value), avg_cost: decimal(b.qty > 0n ? round(b.value, 1000n, b.qty) : 0n), min_qty: i.min_qty, short: min > 0n && b.qty <= min };
+          }),
+      );
+    }
+    if (url.pathname === "/reports/vat") {
+      if (!permissions.includes("reports.read")) return forbidden();
+      const from = url.searchParams.get("from")!;
+      const to = url.searchParams.get("to")!;
+      const groups = new Map<string, { kind: InvoiceKind; vat_rate: string; net: bigint; vat: bigint }>();
+      for (const i of invoices.filter((x) => x.date >= from && x.date <= to))
+        for (const l of i.lines) {
+          const g = groups.get(i.kind + l.vat_rate) ?? { kind: i.kind, vat_rate: l.vat_rate, net: 0n, vat: 0n };
+          g.net += halalas(l.net);
+          g.vat += halalas(l.vat);
+          groups.set(i.kind + l.vat_rate, g);
+        }
+      const vatOf = (k: InvoiceKind) => [...groups.values()].filter((g) => g.kind === k).reduce((a, g) => a + g.vat, 0n);
+      const output = vatOf("sale") - vatOf("sale_return");
+      const input = vatOf("purchase") - vatOf("purchase_return");
+      return json(200, { from, to, rows: [...groups.values()].map((g) => ({ ...g, net: decimal(g.net), vat: decimal(g.vat) })), output_vat: signedDecimal(output), input_vat: signedDecimal(input), net_vat: signedDecimal(output - input) });
     }
     if (url.pathname === "/accounts" && method === "GET") {
       return json(200, [...accounts].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)));
@@ -359,6 +467,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     warehouses,
     posting,
     accounts,
+    invoices,
     /** Posts an entry directly, as if another user had: lines are [account, debit, credit] in decimal strings. */
     addEntry: (date: string, lines: [string, string, string][]) => {
       entries.set(nextEntry++, { date, reversed: false, reversal: false, lines: lines.map(([account, d, c]) => ({ account, debit: halalas(d), credit: halalas(c) })) });

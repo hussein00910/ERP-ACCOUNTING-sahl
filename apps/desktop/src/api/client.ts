@@ -112,8 +112,119 @@ export interface ItemInput {
   active?: boolean;
 }
 
-export const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs"] as const;
+export const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases"] as const;
 export type PostingKey = (typeof POSTING_KEYS)[number];
+
+/** Sales and purchase documents. A return points to the invoice it returns. */
+export type InvoiceKind = "sale" | "sale_return" | "purchase" | "purchase_return";
+export type Payment = "cash" | "credit";
+
+/** One line sent to the server. Amounts and quantities are decimal strings. */
+export interface InvoiceLineInput {
+  item_id?: number;
+  qty: string;
+  price?: string;
+  discount?: string;
+  /** On returns: the line number on the original invoice. */
+  original_line?: number;
+}
+
+export interface NewInvoice {
+  kind: InvoiceKind;
+  date: string;
+  payment: Payment;
+  party_id?: number;
+  warehouse_id?: number;
+  original_id?: number;
+  party_ref?: string;
+  memo?: string;
+  lines: InvoiceLineInput[];
+}
+
+export interface InvoiceLine {
+  line_no: number;
+  item_id: number;
+  item_code: string;
+  item_name_ar: string;
+  item_name_en: string | null;
+  unit_ar: string;
+  qty: string;
+  price: string;
+  discount: string;
+  net: string;
+  vat_rate: string;
+  vat: string;
+  total: string;
+  /** Quantity returned so far against this line. */
+  returned_qty: string;
+  original_line: number | null;
+}
+
+export interface Invoice {
+  id: number;
+  kind: InvoiceKind;
+  number: number;
+  date: string;
+  payment: Payment;
+  party_id: number | null;
+  party_name: string | null;
+  party_vat_number: string | null;
+  warehouse_id: number;
+  original_id: number | null;
+  original_number: number | null;
+  party_ref: string | null;
+  memo: string;
+  net: string;
+  vat: string;
+  total: string;
+  entry_id: number;
+  created_by: string;
+  created_at: string;
+  lines: InvoiceLine[];
+}
+
+export interface InvoiceSummary {
+  id: number;
+  kind: InvoiceKind;
+  number: number;
+  date: string;
+  payment: Payment;
+  party_name: string | null;
+  original_number: number | null;
+  net: string;
+  vat: string;
+  total: string;
+}
+
+export interface InvoiceFilter {
+  kind?: InvoiceKind;
+  from?: string;
+  to?: string;
+  party_id?: string;
+}
+
+export interface StockRow {
+  item_id: number;
+  code: string;
+  name_ar: string;
+  name_en: string | null;
+  unit_ar: string;
+  qty: string;
+  value: string;
+  avg_cost: string;
+  min_qty: string;
+  /** At or below the shortage limit (only when a limit is set). */
+  short: boolean;
+}
+
+export interface VatReport {
+  from: string;
+  to: string;
+  rows: { kind: InvoiceKind; vat_rate: string; net: string; vat: string }[];
+  output_vat: string;
+  input_vat: string;
+  net_vat: string;
+}
 
 export interface PostingSetting {
   key: PostingKey;
@@ -478,6 +589,30 @@ export class ApiClient {
   /** Sets the keys sent to the accounts with these codes (needs `settings.manage`). */
   savePostingSettings(change: Partial<Record<PostingKey, string>>): Promise<PostingSetting[]> {
     return this.request<PostingSetting[]>("PUT", "/settings/posting", change);
+  }
+
+  /** Posts an invoice or a return; the server prices it, moves stock and posts its journal entry. */
+  createInvoice(input: NewInvoice): Promise<Invoice> {
+    return this.request<Invoice>("POST", "/invoices", input);
+  }
+
+  /** Newest first, at most 1000. */
+  listInvoices(filter: InvoiceFilter = {}): Promise<InvoiceSummary[]> {
+    return this.request<InvoiceSummary[]>("GET", "/invoices" + query({ ...filter }));
+  }
+
+  getInvoice(id: number): Promise<Invoice> {
+    return this.request<Invoice>("GET", `/invoices/${id}`);
+  }
+
+  /** Stock items with quantity, value and average cost, in one warehouse or all. */
+  stock(warehouseId?: number): Promise<StockRow[]> {
+    return this.request<StockRow[]>("GET", "/stock" + query({ warehouse_id: warehouseId ? String(warehouseId) : undefined }));
+  }
+
+  /** Net amounts and VAT by kind and rate for a period, and the VAT due (needs `reports.read`). */
+  vatReport(from: string, to: string): Promise<VatReport> {
+    return this.request<VatReport>("GET", "/reports/vat" + query({ from, to }));
   }
 
   listAccounts(): Promise<Account[]> {

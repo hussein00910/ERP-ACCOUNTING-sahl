@@ -179,3 +179,29 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .field > span:first-child { color: var(--grey-500); }
 .field input, .field select { padding: 6px 9px; border: 1px solid var(--grey-200); border-radius: var(--radius); }
 .chart-bar input.short { min-width: 80px; width: 90px; }
+
+/* Invoices, returns and stock */
+.invoice-head { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 14px; padding: 12px; border-block-end: 1px solid var(--grey-200); background: var(--grey-50); }
+.invoice-head .wide { grid-column: span 2; }
+.invoice-lines input { width: 100%; padding: 5px 7px; border: 1px solid var(--grey-200); border-radius: var(--radius); font: inherit; }
+.invoice-lines input[aria-invalid="true"], .invoice-head [aria-invalid="true"] { border-color: var(--danger); background: #fff5f5; }
+.invoice-lines .code { width: 130px; }
+.invoice-lines .money input, .invoice-lines .qty input { text-align: end; font-variant-numeric: tabular-nums; }
+.grid .qty { width: 100px; text-align: end; font-variant-numeric: tabular-nums; }
+.grid .rate { width: 70px; text-align: center; font-variant-numeric: tabular-nums; }
+.grid .strong, .report-table .strong { font-weight: 700; }
+.unit { color: var(--grey-500); font-size: 12px; }
+.actions-bar { display: flex; gap: 8px; padding: 12px; }
+ul.error { margin: 0; padding-inline-start: 28px; }
+.report-table tr.short td { background: #fff7e6; }
+.report-table tr.short td:first-child { box-shadow: inset 3px 0 0 #d97706; }
+.warn, .warn-icon { color: #b45309; }
+.warn { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.report-table tbody tr[tabindex] { cursor: pointer; }
+.report-table tr.selected td { background: #e3ecff !important; }
+.invoice-detail { margin: 12px; border: 1px solid var(--grey-200); border-radius: var(--radius); padding: 8px 12px; }
+.invoice-detail header { display: flex; justify-content: space-between; align-items: center; }
+.invoice-detail h3 { margin: 4px 0; }
+.invoice-detail dl { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 4px 12px; margin: 8px 0; font-size: 13px; }
+.invoice-detail dt { color: var(--grey-500); }
+.invoice-detail dd { margin: 0; }
