@@ -1,9 +1,13 @@
-import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, FileUser, Landmark, ListTree, NotebookPen, Scale, ScrollText, TrendingUp, UsersRound } from "lucide-react";
+import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, FileUser, Handshake, Landmark, ListTree, NotebookPen, Package, Scale, ScrollText, Settings2, TrendingUp, Truck, UsersRound, Warehouse } from "lucide-react";
 import { registerScreen } from "../shell/registry";
 import { AuditScreen } from "./admin/AuditScreen";
 import { UsersScreen } from "./admin/UsersScreen";
 import { ChartScreen } from "./chart/ChartScreen";
 import { JournalScreen } from "./journal/JournalScreen";
+import { ItemsScreen } from "./masters/ItemsScreen";
+import { CustomersScreen, SuppliersScreen } from "./masters/PartiesScreen";
+import { PostingSettingsScreen } from "./masters/PostingSettingsScreen";
+import { WarehousesScreen } from "./masters/WarehousesScreen";
 import { BalanceSheetScreen, IncomeStatementScreen } from "./reports/FinancialScreens";
 import { AccountStatementScreen, GeneralLedgerScreen } from "./reports/LedgerScreens";
 import { TrialBalanceScreen } from "./trial/TrialBalanceScreen";
@@ -13,6 +17,10 @@ registerScreen({ id: "chart", titleKey: "screen.chart", icon: ListTree, menu: "a
 registerScreen({ id: "journal", titleKey: "screen.journal", icon: NotebookPen, menu: "accounts", toolbar: true, component: JournalScreen });
 registerScreen({ id: "receipt", titleKey: "screen.receipt", icon: BanknoteArrowDown, menu: "accounts", toolbar: true, component: ReceiptScreen });
 registerScreen({ id: "payment", titleKey: "screen.payment", icon: BanknoteArrowUp, menu: "accounts", toolbar: true, component: PaymentScreen });
+registerScreen({ id: "customers", titleKey: "screen.customers", icon: Handshake, menu: "sales", toolbar: true, component: CustomersScreen });
+registerScreen({ id: "suppliers", titleKey: "screen.suppliers", icon: Truck, menu: "purchases", toolbar: true, component: SuppliersScreen });
+registerScreen({ id: "items", titleKey: "screen.items", icon: Package, menu: "inventory", toolbar: true, component: ItemsScreen });
+registerScreen({ id: "warehouses", titleKey: "screen.warehouses", icon: Warehouse, menu: "inventory", component: WarehousesScreen });
 registerScreen({ id: "trial-balance", titleKey: "screen.trialBalance", icon: Scale, menu: "reports", toolbar: true, component: TrialBalanceScreen });
 registerScreen({ id: "account-statement", titleKey: "screen.accountStatement", icon: FileUser, menu: "reports", toolbar: true, component: AccountStatementScreen });
 registerScreen({ id: "general-ledger", titleKey: "screen.generalLedger", icon: BookOpenText, menu: "reports", component: GeneralLedgerScreen });
@@ -20,3 +28,4 @@ registerScreen({ id: "income-statement", titleKey: "screen.incomeStatement", ico
 registerScreen({ id: "balance-sheet", titleKey: "screen.balanceSheet", icon: Landmark, menu: "reports", component: BalanceSheetScreen });
 registerScreen({ id: "users", titleKey: "screen.users", icon: UsersRound, menu: "admin", permission: "users.manage", component: UsersScreen });
 registerScreen({ id: "audit", titleKey: "screen.audit", icon: ScrollText, menu: "admin", permission: "audit.read", component: AuditScreen });
+registerScreen({ id: "posting-settings", titleKey: "screen.postingSettings", icon: Settings2, menu: "admin", permission: "settings.manage", component: PostingSettingsScreen });

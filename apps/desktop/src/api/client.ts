@@ -34,6 +34,92 @@ export interface Account {
   active: boolean;
 }
 
+// ---- Master data (customers, suppliers, items, warehouses, posting settings)
+
+export type PartyKind = "customer" | "supplier";
+
+/** A customer or supplier; `account_code` is its own sub-account, made by the server. */
+export interface Party {
+  id: number;
+  kind: PartyKind;
+  name_ar: string;
+  name_en: string | null;
+  vat_number: string | null;
+  phone: string | null;
+  address: string | null;
+  account_code: string;
+  active: boolean;
+}
+
+export interface NewParty {
+  kind: PartyKind;
+  name_ar: string;
+  name_en?: string;
+  vat_number?: string;
+  phone?: string;
+  address?: string;
+}
+
+/** Only the fields sent change; an empty string clears an optional field. */
+export interface PartyChange {
+  name_ar?: string;
+  name_en?: string;
+  vat_number?: string;
+  phone?: string;
+  address?: string;
+  active?: boolean;
+}
+
+export interface Warehouse {
+  id: number;
+  code: string;
+  name_ar: string;
+  name_en: string | null;
+  branch_id: number;
+  active: boolean;
+}
+
+export type ItemKind = "stock" | "service";
+
+/** Prices are decimal strings ("12.50"), the VAT rate a percent ("15.00"), quantities have 3 decimals ("5.000"). */
+export interface Item {
+  id: number;
+  code: string;
+  barcode: string | null;
+  name_ar: string;
+  name_en: string | null;
+  unit_ar: string;
+  unit_en: string | null;
+  kind: ItemKind;
+  sale_price: string;
+  vat_rate: string;
+  min_qty: string;
+  active: boolean;
+}
+
+/** For create, `code`, `name_ar`, `unit_ar` and `kind` are required; for update only the fields sent change. */
+export interface ItemInput {
+  code?: string;
+  barcode?: string;
+  name_ar?: string;
+  name_en?: string;
+  unit_ar?: string;
+  unit_en?: string;
+  kind?: ItemKind;
+  sale_price?: string;
+  vat_rate?: string;
+  min_qty?: string;
+  active?: boolean;
+}
+
+export const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs"] as const;
+export type PostingKey = (typeof POSTING_KEYS)[number];
+
+export interface PostingSetting {
+  key: PostingKey;
+  account_code: string | null;
+}
+
 export type AccountKind = "asset" | "liability" | "equity" | "revenue" | "expense";
 export const ACCOUNT_KINDS: readonly AccountKind[] = ["asset", "liability", "equity", "revenue", "expense"];
 
@@ -351,6 +437,47 @@ export class ApiClient {
   auditLog(filter: AuditFilter = {}): Promise<AuditPage> {
     const tz_offset = String(-new Date().getTimezoneOffset());
     return this.request<AuditPage>("GET", "/audit" + query({ ...filter, tz_offset }));
+  }
+
+  listParties(kind?: PartyKind): Promise<Party[]> {
+    return this.request<Party[]>("GET", "/parties" + query({ kind }));
+  }
+
+  createParty(input: NewParty): Promise<Party> {
+    return this.request<Party>("POST", "/parties", input);
+  }
+
+  updateParty(id: number, change: PartyChange): Promise<Party> {
+    return this.request<Party>("PATCH", `/parties/${id}`, change);
+  }
+
+  listWarehouses(): Promise<Warehouse[]> {
+    return this.request<Warehouse[]>("GET", "/warehouses");
+  }
+
+  createWarehouse(input: { code: string; name_ar: string; name_en?: string }): Promise<Warehouse> {
+    return this.request<Warehouse>("POST", "/warehouses", input);
+  }
+
+  listItems(): Promise<Item[]> {
+    return this.request<Item[]>("GET", "/items");
+  }
+
+  createItem(input: ItemInput): Promise<Item> {
+    return this.request<Item>("POST", "/items", input);
+  }
+
+  updateItem(id: number, change: ItemInput): Promise<Item> {
+    return this.request<Item>("PATCH", `/items/${id}`, change);
+  }
+
+  postingSettings(): Promise<PostingSetting[]> {
+    return this.request<PostingSetting[]>("GET", "/settings/posting");
+  }
+
+  /** Sets the keys sent to the accounts with these codes (needs `settings.manage`). */
+  savePostingSettings(change: Partial<Record<PostingKey, string>>): Promise<PostingSetting[]> {
+    return this.request<PostingSetting[]>("PUT", "/settings/posting", change);
   }
 
   listAccounts(): Promise<Account[]> {

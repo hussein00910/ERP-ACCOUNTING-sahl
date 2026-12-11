@@ -117,7 +117,7 @@ describe("chart of accounts", () => {
     const { user } = await openChart();
     await waitFor(() => expect(codes().length).toBeGreaterThan(0));
     expect(screen.getByRole("button", { name: /حساب فرعي/ })).toBeDisabled();
-    await user.click(screen.getByText("المبيعات"));
+    await user.click(screen.getByText("المبيعات", { selector: ".name" }));
     expect(screen.getByRole("button", { name: /حساب فرعي/ })).toBeDisabled();
   });
 

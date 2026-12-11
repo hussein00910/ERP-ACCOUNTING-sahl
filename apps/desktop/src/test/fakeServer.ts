@@ -1,5 +1,5 @@
 import type { FetchFn } from "../api/client";
-import type { Account } from "../api/client";
+import type { Account, Item, Party, PostingSetting, Warehouse } from "../api/client";
 
 export interface FakeServerOptions {
   password?: string;
@@ -28,6 +28,11 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     { name: "admin", permissions: ["accounts.write", "audit.read", "journal.post", "users.manage"] },
     { name: "accountant", permissions: ["journal.post", "reports.read"] },
   ];
+  const parties: Party[] = [];
+  const items: Item[] = [];
+  const warehouses: Warehouse[] = [{ id: 1, code: "01", name_ar: "المستودع الرئيسي", name_en: "Main warehouse", branch_id: 1, active: true }];
+  const posting = new Map<string, string>();
+  const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs"];
   const audit: { id: number; at: string; user_id: number | null; action: string; target_type: string; target_id: number | null; details: Record<string, unknown> }[] = [];
   const log = (action: string, target_id: number | null, details: Record<string, unknown> = {}) =>
     audit.push({ id: audit.length + 1, at: "2026-12-11T09:30:00Z", user_id: 1, action, target_type: "user", target_id, details });
@@ -86,6 +91,61 @@ export function fakeServer(opts: FakeServerOptions = {}) {
         .map((r) => ({ ...r, username: users.find((x) => x.id === r.user_id)?.username ?? null }));
       const page = rows.slice(0, limit);
       return json(200, { rows: page, next_before_id: rows.length > limit ? page[page.length - 1]!.id : null });
+    }
+    if (url.pathname === "/settings/posting") {
+      if (method === "PUT") {
+        if (!permissions.includes("settings.manage")) return forbidden();
+        for (const [k, code] of Object.entries(body as Record<string, string>)) {
+          if (!POSTING_KEYS.includes(k)) return err(422, "unknown_setting", "إعداد الترحيل غير معروف");
+          if (!accounts.some((a) => a.code === code)) return err(422, "unknown_account", "الحساب غير موجود");
+          posting.set(k, code);
+        }
+      }
+      return json(200, POSTING_KEYS.map((key): PostingSetting => ({ key: key as PostingSetting["key"], account_code: posting.get(key) ?? null })));
+    }
+    if (url.pathname === "/parties" || url.pathname.startsWith("/parties/")) {
+      if (method === "GET") return json(200, parties.filter((p) => !url.searchParams.get("kind") || p.kind === url.searchParams.get("kind")));
+      if (!permissions.includes("masters.write")) return forbidden();
+      if (method === "POST") {
+        const group = posting.get(body.kind === "customer" ? "customers_group" : "suppliers_group");
+        if (!group) return err(422, "group_not_configured", "لم يُحدَّد الحساب الرئيسي للعملاء أو الموردين في إعدادات الترحيل");
+        const serial = parties.filter((p) => p.kind === body.kind).length + 1;
+        const party: Party = { id: parties.length + 1, kind: body.kind, name_ar: body.name_ar, name_en: body.name_en || null, vat_number: body.vat_number || null, phone: body.phone || null, address: body.address || null, account_code: group + String(serial).padStart(4, "0"), active: true };
+        parties.push(party);
+        return json(201, party);
+      }
+      const p = parties.find((x) => x.id === Number(url.pathname.split("/")[2]));
+      if (!p) return err(404, "not_found", "العنصر المطلوب غير موجود");
+      for (const k of ["name_ar", "name_en", "vat_number", "phone", "address"] as const) if (body[k] !== undefined) p[k] = body[k] || null!;
+      if (body.active !== undefined) p.active = body.active;
+      return json(200, p);
+    }
+    if (url.pathname === "/warehouses") {
+      if (method === "GET") return json(200, warehouses);
+      if (!permissions.includes("masters.write")) return forbidden();
+      if (warehouses.some((w) => w.code === body.code)) return err(409, "duplicate_code", "الرمز مستخدم من قبل");
+      const w: Warehouse = { id: warehouses.length + 1, code: body.code, name_ar: body.name_ar, name_en: body.name_en || null, branch_id: 1, active: true };
+      warehouses.push(w);
+      return json(201, w);
+    }
+    if (url.pathname === "/items" || url.pathname.startsWith("/items/")) {
+      if (method === "GET") return json(200, items);
+      if (!permissions.includes("masters.write")) return forbidden();
+      const fix = (v: string | undefined, places: number) => (v === undefined ? undefined : Number(v).toFixed(places));
+      const fields = (b: Record<string, string>) =>
+        Object.fromEntries(
+          Object.entries({ ...b, sale_price: fix(b.sale_price, 2), vat_rate: fix(b.vat_rate, 2), min_qty: fix(b.min_qty, 3), barcode: b.barcode === "" ? null : b.barcode, name_en: b.name_en === "" ? null : b.name_en, unit_en: b.unit_en === "" ? null : b.unit_en }).filter(([, v]) => v !== undefined),
+        );
+      if (method === "POST") {
+        if (items.some((i) => i.code === body.code)) return err(409, "duplicate_item", "رمز الصنف أو الباركود مستخدم من قبل");
+        const item = { id: items.length + 1, barcode: null, name_en: null, unit_en: null, sale_price: "0.00", vat_rate: "15.00", min_qty: "0.000", active: true, ...fields(body) } as Item;
+        items.push(item);
+        return json(201, item);
+      }
+      const i = items.find((x) => x.id === Number(url.pathname.split("/")[2]));
+      if (!i) return err(404, "not_found", "العنصر المطلوب غير موجود");
+      Object.assign(i, fields(body));
+      return json(200, i);
     }
     if (url.pathname === "/accounts" && method === "GET") {
       return json(200, [...accounts].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)));
@@ -294,6 +354,10 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     users,
     audit,
     calls,
+    parties,
+    items,
+    warehouses,
+    posting,
     accounts,
     /** Posts an entry directly, as if another user had: lines are [account, debit, credit] in decimal strings. */
     addEntry: (date: string, lines: [string, string, string][]) => {

@@ -36,6 +36,22 @@ const EN: Record<string, string> = {
   last_admin: "Not allowed: at least one active user must keep the right to manage users",
   duplicate_username: "This username is already used",
   invalid_range: "The start date cannot be after the end date",
+  invalid_kind: "Invalid type",
+  invalid_vat_number: "Invalid VAT number: 15 digits starting and ending with 3",
+  invalid_quantity: "Invalid quantity: a positive number with at most three decimals",
+  invalid_vat_rate: "Invalid VAT rate: 0 to 100 with at most two decimals",
+  invalid_unit: "Invalid unit name",
+  invalid_barcode: "Invalid barcode",
+  invalid_phone: "Invalid phone number",
+  invalid_address: "Invalid address",
+  unknown_setting: "Unknown posting setting",
+  setting_kind_mismatch: "The account type does not fit this setting",
+  setting_needs_group: "This setting needs a group account, not a posting sub-account",
+  setting_missing: "Posting settings are incomplete: choose the accounts in the posting settings screen",
+  group_not_configured: "The customers or suppliers group account is not set in the posting settings",
+  group_full: "The group account is full: no room for more sub-accounts (9999)",
+  duplicate_item: "This item code or barcode is already used",
+  unknown_branch: "The branch does not exist",
 };
 
 export function errorText(err: unknown, lang: Lang, t: (k: MessageKey) => string): string {

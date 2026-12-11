@@ -17,8 +17,10 @@ const PERMISSIONS: Record<string, MessageKey> = {
   "backups.run": "perm.backups.run",
   "journal.post": "perm.journal.post",
   "journal.reverse": "perm.journal.reverse",
+  "masters.write": "perm.masters.write",
   "reports.export": "perm.reports.export",
   "reports.read": "perm.reports.read",
+  "settings.manage": "perm.settings.manage",
   "users.manage": "perm.users.manage",
 };
 
@@ -29,12 +31,18 @@ const ACTIONS: Record<string, MessageKey> = {
   "auth.login": "action.auth.login",
   "auth.login_failed": "action.auth.login_failed",
   "backup.run": "action.backup.run",
+  "item.create": "action.item.create",
+  "item.update": "action.item.update",
   "journal.post": "action.journal.post",
   "journal.reverse": "action.journal.reverse",
+  "party.create": "action.party.create",
+  "party.update": "action.party.update",
   "report.export": "action.report.export",
+  "settings.posting": "action.settings.posting",
   "user.bootstrap_admin": "action.user.bootstrap_admin",
   "user.create": "action.user.create",
   "user.update": "action.user.update",
+  "warehouse.create": "action.warehouse.create",
 };
 
 export const KNOWN_ACTIONS = Object.keys(ACTIONS);

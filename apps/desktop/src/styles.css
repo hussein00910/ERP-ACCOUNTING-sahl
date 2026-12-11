@@ -170,3 +170,12 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .fin-table { max-width: 760px; }
 .report-table tr.profit td { color: #1a7f37; }
 .report-table tr.loss td { color: var(--danger); }
+
+/* Master-data dialogs (customers, suppliers, items) */
+.form-grid { min-width: min(440px, 92vw); max-height: 88vh; overflow: auto; }
+.form-grid.two { display: grid; grid-template-columns: repeat(2, minmax(200px, 1fr)); column-gap: 14px; }
+.form-grid.two > h3, .form-grid.two > .modal-actions, .form-grid.two > .error, .form-grid.two > .posted, .form-grid.two > .inline { grid-column: 1 / -1; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.field > span:first-child { color: var(--grey-500); }
+.field input, .field select { padding: 6px 9px; border: 1px solid var(--grey-200); border-radius: var(--radius); }
+.chart-bar input.short { min-width: 80px; width: 90px; }

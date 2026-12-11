@@ -2,7 +2,7 @@ import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { MessageKey } from "../i18n/ar";
 
-export type MenuId = "accounts" | "reports" | "admin";
+export type MenuId = "accounts" | "sales" | "purchases" | "inventory" | "reports" | "admin";
 
 export interface ScreenDef {
   id: string;

@@ -8,6 +8,9 @@ import { roleName } from "../screens/admin/roles";
 
 const MENUS: { id: MenuId; key: MessageKey }[] = [
   { id: "accounts", key: "menu.accounts" },
+  { id: "sales", key: "menu.sales" },
+  { id: "purchases", key: "menu.purchases" },
+  { id: "inventory", key: "menu.inventory" },
   { id: "reports", key: "menu.reports" },
   { id: "admin", key: "menu.admin" },
 ];
