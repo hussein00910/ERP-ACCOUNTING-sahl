@@ -267,7 +267,7 @@ fn party_kind(s: &str) -> Result<&'static str, ApiError> {
     match s {
         "customer" => Ok("customer"),
         "supplier" => Ok("supplier"),
-        _ => Err(ApiError::Unprocessable("invalid_kind")),
+        _ => Err(ApiError::Unprocessable("invalid_party_kind")),
     }
 }
 
@@ -592,7 +592,7 @@ pub async fn create_warehouse(
     .bind(branch_id)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| unique_error(e, "duplicate_code"))?;
+    .map_err(|e| unique_error(e, "duplicate_warehouse"))?;
     audit(
         &mut tx,
         Some(user.id),
@@ -754,7 +754,7 @@ fn apply_item(base: ItemRow, req: ItemIn) -> Result<(ItemRow, Value), ApiError> 
     }
     if let Some(k) = req.kind {
         if k != "stock" && k != "service" {
-            return Err(ApiError::Unprocessable("invalid_kind"));
+            return Err(ApiError::Unprocessable("invalid_item_kind"));
         }
         r.kind = k;
         changed.insert("kind".into(), json!(r.kind));

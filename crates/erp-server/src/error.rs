@@ -115,6 +115,8 @@ fn unprocessable_message(code: &str) -> &'static str {
         "invalid_tz_offset" => "فرق التوقيت غير صالح",
         "invalid_action" => "اسم العملية غير صالح",
         // Master data and posting settings (masters.rs).
+        "invalid_party_kind" => "النوع غير صالح: عميل أو مورد",
+        "invalid_item_kind" => "نوع الصنف غير صالح: مخزني أو خدمة",
         "invalid_vat_number" => "الرقم الضريبي غير صالح: 15 رقمًا يبدأ وينتهي بالرقم 3",
         "invalid_quantity" => "الكمية غير صالحة: رقم موجب بثلاث خانات عشرية على الأكثر",
         "invalid_vat_rate" => "نسبة الضريبة غير صالحة: من 0 إلى 100 بخانتين عشريتين على الأكثر",
@@ -161,6 +163,7 @@ fn conflict_message(code: &str) -> &'static str {
         "backup_running" => "توجد عملية نسخ احتياطي قيد التنفيذ بالفعل",
         "duplicate_username" => "اسم المستخدم مستخدم من قبل",
         "duplicate_item" => "رمز الصنف أو الباركود مستخدم من قبل",
+        "duplicate_warehouse" => "رمز المستودع مستخدم من قبل",
         "document_entry" => "هذا القيد صادر عن فاتورة ولا يُعكس يدويًا: استخدم المرتجع",
         _ => CONFLICT_FALLBACK,
     }
@@ -238,6 +241,8 @@ mod tests {
             "last_admin",
             "invalid_tz_offset",
             "invalid_action",
+            "invalid_party_kind",
+            "invalid_item_kind",
             "invalid_vat_number",
             "invalid_quantity",
             "invalid_vat_rate",
@@ -287,6 +292,7 @@ mod tests {
             "backup_running",
             "duplicate_username",
             "duplicate_item",
+            "duplicate_warehouse",
             "document_entry",
         ];
         let mut seen = std::collections::HashSet::new();

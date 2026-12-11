@@ -181,7 +181,10 @@ async fn party_input_is_validated(pool: PgPool) {
     let s = setup(&pool).await;
     configure_groups(&s).await;
     for (req, code) in [
-        (json!({ "kind": "agent", "name_ar": "س" }), "invalid_kind"),
+        (
+            json!({ "kind": "agent", "name_ar": "س" }),
+            "invalid_party_kind",
+        ),
         (json!({ "kind": "customer", "name_ar": " " }), "empty_name"),
         (
             json!({ "kind": "customer", "name_ar": "س", "vat_number": "123" }),
@@ -228,7 +231,7 @@ async fn items_and_warehouses(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["code"], "duplicate_code");
+    assert_eq!(body["code"], "duplicate_warehouse");
 
     let (status, body) = call(
         &s,
@@ -271,7 +274,7 @@ async fn items_and_warehouses(pool: PgPool) {
         (
             json!({ "code": "B", "name_ar": "x", "unit_ar": "حبة", "kind": "thing" }),
             StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_kind",
+            "invalid_item_kind",
         ),
         (
             json!({ "code": "B", "name_ar": "x", "unit_ar": "حبة", "kind": "stock", "sale_price": "-1" }),

@@ -48,6 +48,12 @@ export function UsersScreen() {
   const [pwFor, setPwFor] = useState<UserRow | null>(null);
   const [newPw, setNewPw] = useState("");
   const [pwTried, setPwTried] = useState(false);
+  /** Opens (or closes, with null) the password dialog with an empty field, so a password typed for one user never carries over to another. */
+  const openPw = (u: UserRow | null) => {
+    setPwFor(u);
+    setNewPw("");
+    setPwTried(false);
+  };
   const [confirmOff, setConfirmOff] = useState<UserRow | null>(null);
   const allowed = can("users.manage");
 
@@ -198,7 +204,7 @@ export function UsersScreen() {
                       <UserCheck size={15} aria-hidden /> {t("users.activate")}
                     </button>
                   )}{" "}
-                  <button className="btn" disabled={busy} onClick={() => setPwFor(u)} aria-label={`${t("users.setPassword")}: ${u.username}`}>
+                  <button className="btn" disabled={busy} onClick={() => openPw(u)} aria-label={`${t("users.setPassword")}: ${u.username}`}>
                     <KeyRound size={15} aria-hidden /> {t("users.setPassword")}
                   </button>
                 </td>
@@ -251,7 +257,7 @@ export function UsersScreen() {
       )}
 
       {pwFor && (
-        <div className="modal-backdrop" onClick={() => setPwFor(null)}>
+        <div className="modal-backdrop" onClick={() => openPw(null)}>
           <form className="modal" role="dialog" aria-label={t("users.setPassword")} onClick={(e) => e.stopPropagation()} onSubmit={savePassword} noValidate>
             <h3>
               {t("users.setPassword")}: {pwFor.username}
@@ -265,7 +271,7 @@ export function UsersScreen() {
               <button type="submit" className="btn primary" disabled={busy}>
                 {t("common.save")}
               </button>
-              <button type="button" className="btn" onClick={() => setPwFor(null)}>
+              <button type="button" className="btn" onClick={() => openPw(null)}>
                 {t("common.cancel")}
               </button>
             </div>

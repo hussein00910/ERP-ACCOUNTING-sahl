@@ -150,7 +150,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     if (url.pathname === "/warehouses") {
       if (method === "GET") return json(200, warehouses);
       if (!permissions.includes("masters.write")) return forbidden();
-      if (warehouses.some((w) => w.code === body.code)) return err(409, "duplicate_code", "الرمز مستخدم من قبل");
+      if (warehouses.some((w) => w.code === body.code)) return err(409, "duplicate_warehouse", "رمز المستودع مستخدم من قبل");
       const w: Warehouse = { id: warehouses.length + 1, code: body.code, name_ar: body.name_ar, name_en: body.name_en || null, branch_id: 1, active: true };
       warehouses.push(w);
       return json(201, w);
