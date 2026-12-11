@@ -105,6 +105,15 @@ fn unprocessable_message(code: &str) -> &'static str {
         "same_account" => "حساب الصندوق أو البنك والحساب المقابل يجب أن يكونا حسابين مختلفين",
         // Backups (backup/).
         "backup_not_configured" => "النسخ الاحتياطي غير مُعدّ على السيرفر",
+        // Users and the audit log (users.rs). Limits mirror USERNAME_*_CHARS there.
+        "invalid_username" => "اسم المستخدم غير صالح: من 3 إلى 64 حرفًا، بلا مسافات ولا أحرف تحكم",
+        "weak_password" => "كلمة المرور ضعيفة: يجب ألا تقل عن 12 حرفًا",
+        "unknown_role" => "الدور غير موجود",
+        "last_admin" => {
+            "لا يمكن تنفيذ هذا التغيير: يجب أن يبقى مستخدم نشط واحد على الأقل يملك صلاحية إدارة المستخدمين"
+        }
+        "invalid_tz_offset" => "فرق التوقيت غير صالح",
+        "invalid_action" => "اسم العملية غير صالح",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -118,6 +127,7 @@ fn conflict_message(code: &str) -> &'static str {
         "already_reversed" => "تم عكس هذا القيد من قبل، ولا يمكن عكسه مرة أخرى",
         "cannot_reverse_reversal" => "هذا القيد هو قيد عكسي بنفسه، ولا يمكن عكسه",
         "backup_running" => "توجد عملية نسخ احتياطي قيد التنفيذ بالفعل",
+        "duplicate_username" => "اسم المستخدم مستخدم من قبل",
         _ => CONFLICT_FALLBACK,
     }
 }
@@ -188,6 +198,12 @@ mod tests {
             "invalid_format",
             "invalid_lang",
             "backup_not_configured",
+            "invalid_username",
+            "weak_password",
+            "unknown_role",
+            "last_admin",
+            "invalid_tz_offset",
+            "invalid_action",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -208,6 +224,7 @@ mod tests {
             "already_reversed",
             "cannot_reverse_reversal",
             "backup_running",
+            "duplicate_username",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

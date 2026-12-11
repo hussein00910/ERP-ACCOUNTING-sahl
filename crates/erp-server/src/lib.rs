@@ -10,6 +10,7 @@ pub mod journal;
 pub mod json;
 pub mod reports;
 pub mod state;
+pub mod users;
 pub mod vouchers;
 
 pub use app::{router, router_with};

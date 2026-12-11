@@ -1,7 +1,7 @@
 use axum::{
     Extension, Json, Router,
     extract::State,
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use serde_json::{Value, json};
 
@@ -11,7 +11,7 @@ use crate::{
     error::ApiError,
     journal, reports,
     state::AppState,
-    vouchers,
+    users, vouchers,
 };
 
 /// Builds the application router with backups not configured.
@@ -39,6 +39,10 @@ pub fn router_with(state: AppState, backup: BackupHandle) -> Router {
         .route("/reports/balance-sheet", get(reports::balance_sheet))
         .route("/vouchers/receipt", post(vouchers::receipt))
         .route("/vouchers/payment", post(vouchers::payment))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}", patch(users::update))
+        .route("/roles", get(users::roles))
+        .route("/audit", get(users::audit_log))
         .route("/backups", get(backup::api::list).post(backup::api::run))
         .layer(Extension(backup))
         .with_state(state)
