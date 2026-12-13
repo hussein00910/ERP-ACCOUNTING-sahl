@@ -204,7 +204,8 @@ pub(crate) struct Totals {
 }
 
 impl Invoice {
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    /// Checks that ZATCA's required values are there and well formed.
+    pub fn validate(&self) -> Result<(), Error> {
         let s = &self.seller;
         if s.name.trim().is_empty() || !s.vat_number.as_deref().is_some_and(is_vat_number) {
             return Err(Error::Incomplete("seller_vat"));

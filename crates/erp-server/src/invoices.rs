@@ -863,6 +863,9 @@ pub async fn create(
     )
     .await?;
     tx.commit().await?;
+    if matches!(kind, Kind::Sale | Kind::SaleReturn) {
+        crate::zatca::after_posting(state.pool.clone(), id);
+    }
 
     let out = load(&state, id).await?.ok_or(ApiError::Internal)?;
     Ok((StatusCode::CREATED, Json(out)))
@@ -915,9 +918,13 @@ pub struct InvoiceOut {
     /// moment the invoice was posted (generated), in UTC. Not built from the
     /// invoice date, which the user may set to another day.
     issued_at: String,
-    /// ZATCA phase-1 QR payload (Base64 TLV), on sales and sales returns
-    /// once the company profile has a name and a VAT number.
+    /// QR payload (Base64 TLV) on sales and sales returns: the phase-2 QR
+    /// (tags 1-9, or ZATCA's own on a cleared invoice) once the invoice is
+    /// signed for ZATCA, else the phase-1 QR (tags 1-5) once the company
+    /// profile has a name and a VAT number.
     qr: Option<String>,
+    /// The ZATCA phase-2 document, once the invoice is signed.
+    zatca: Option<crate::zatca::DocOut>,
     lines: Vec<LineOut>,
 }
 
@@ -1012,6 +1019,8 @@ async fn load(state: &AppState, id: i64) -> Result<Option<InvoiceOut>, ApiError>
     } else {
         None
     };
+    let zatca = crate::zatca::document(&state.pool, id).await?;
+    let qr = zatca.as_ref().map(|d| d.qr.clone()).or(qr);
     let rows: Vec<LineRow> = sqlx::query_as(
         "SELECT l.line_no, l.item_id, it.code, it.name_ar, it.name_en, it.unit_ar, l.qty_milli,
                 l.price_halalas, l.discount_halalas, l.net_halalas, l.vat_rate_bp, l.vat_halalas,
@@ -1048,6 +1057,7 @@ async fn load(state: &AppState, id: i64) -> Result<Option<InvoiceOut>, ApiError>
         created_at: h.created_at,
         issued_at: h.issued_at,
         qr,
+        zatca,
         lines: rows
             .into_iter()
             .map(|r| LineOut {

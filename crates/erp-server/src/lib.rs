@@ -15,6 +15,7 @@ pub mod reports;
 pub mod state;
 pub mod users;
 pub mod vouchers;
+pub mod zatca;
 
 pub use app::{router, router_with};
 pub use error::ApiError;

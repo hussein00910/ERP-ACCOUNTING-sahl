@@ -12,7 +12,7 @@ use crate::{
     error::ApiError,
     invoices, journal, masters, reports,
     state::AppState,
-    users, vouchers,
+    users, vouchers, zatca,
 };
 
 /// Builds the application router with backups not configured.
@@ -65,6 +65,10 @@ pub fn router_with(state: AppState, backup: BackupHandle) -> Router {
         .route("/items/{id}", patch(masters::update_item))
         .route("/invoices", get(invoices::list).post(invoices::create))
         .route("/invoices/{id}", get(invoices::get))
+        .route("/invoices/{id}/zatca", post(zatca::send_invoice))
+        .route("/zatca", get(zatca::status))
+        .route("/zatca/onboard", post(zatca::onboard))
+        .route("/zatca/retry", post(zatca::retry))
         .route("/stock", get(invoices::stock))
         .route("/reports/vat", get(invoices::vat_report))
         .route("/backups", get(backup::api::list).post(backup::api::run))

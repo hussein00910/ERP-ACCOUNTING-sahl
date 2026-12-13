@@ -148,6 +148,38 @@ fn unprocessable_message(code: &str) -> &'static str {
         "invalid_discount" => "الخصم أكبر من قيمة السطر",
         "return_exceeds" => "الكمية المرتجعة أكبر من المتبقي في الفاتورة الأصلية",
         "insufficient_stock" => "الكمية غير متوفرة في المستودع",
+        "invalid_building_no" => "رقم المبنى غير صالح: 4 أرقام",
+        "invalid_postal_code" => "الرمز البريدي غير صالح: 5 أرقام",
+        // ZATCA phase 2 (zatca.rs, erp-zatca).
+        "zatca_invalid_environment" => {
+            "بيئة الهيئة غير صالحة: developer-portal أو simulation أو core"
+        }
+        "zatca_invalid_otp" => "رمز التحقق (OTP) غير صالح: 6 أرقام من بوابة فاتورة",
+        "zatca_invalid_csr_vat_number" => "الرقم الضريبي للمنشأة غير صالح لطلب الشهادة",
+        "zatca_invalid_csr_invoice_types" => "أنواع الفواتير غير صالحة لطلب الشهادة",
+        "zatca_invalid_csr_field" => {
+            "بيانات طلب الشهادة ناقصة: اسم المنشأة والفرع والنشاط والعنوان مطلوبة"
+        }
+        "zatca_incomplete_seller_vat" => "أكمل اسم المنشأة ورقمها الضريبي في بيانات المنشأة",
+        "zatca_incomplete_seller_cr_number" => "أكمل رقم السجل التجاري في بيانات المنشأة",
+        "zatca_incomplete_seller_address" => {
+            "أكمل العنوان الوطني للمنشأة: الشارع، رقم المبنى (4 أرقام)، الحي، المدينة، الرمز البريدي (5 أرقام)"
+        }
+        "zatca_incomplete_buyer_vat" => "الفاتورة الضريبية القياسية تحتاج اسم العميل ورقمه الضريبي",
+        "zatca_incomplete_buyer_address" => {
+            "الفاتورة الضريبية القياسية تحتاج العنوان الوطني للعميل: الشارع، رقم المبنى، الحي، المدينة، الرمز البريدي"
+        }
+        "zatca_incomplete_note_reference" => {
+            "الإشعار الدائن أو المدين يحتاج الفاتورة الأصلية وسبب الإصدار"
+        }
+        "zatca_incomplete_invoice" => "بيانات الفاتورة ناقصة أو غير صالحة للإرسال إلى الهيئة",
+        "zatca_unsupported_zero_rated_line" => {
+            "الأصناف المعفاة أو الخاضعة لنسبة صفر غير مدعومة بعد في الربط مع الهيئة"
+        }
+        "zatca_qr_value_too_long" => "قيمة في رمز QR تتجاوز 255 بايت (غالبًا اسم المنشأة)",
+        "zatca_invalid_key" => "المفتاح الخاص المحفوظ للجهاز غير صالح: أعد تسجيل الجهاز",
+        "zatca_invalid_certificate" => "الشهادة المستلمة من الهيئة غير صالحة",
+        "zatca_not_a_sale" => "الربط مع الهيئة لفواتير المبيعات ومرتجعاتها فقط",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -165,6 +197,11 @@ fn conflict_message(code: &str) -> &'static str {
         "duplicate_item" => "رمز الصنف أو الباركود مستخدم من قبل",
         "duplicate_warehouse" => "رمز المستودع مستخدم من قبل",
         "document_entry" => "هذا القيد صادر عن فاتورة ولا يُعكس يدويًا: استخدم المرتجع",
+        "zatca_not_onboarded" => {
+            "لم يُسجَّل الجهاز لدى الهيئة بعد: أكمل التسجيل من شاشة الربط مع الهيئة"
+        }
+        "zatca_unreachable" => "تعذّر الاتصال بمنصة الهيئة (فاتورة): تحقق من الإنترنت ثم أعد المحاولة",
+        "zatca_rejected" => "رفضت منصة الهيئة الطلب: راجع رسائل الهيئة المرفقة",
         _ => CONFLICT_FALLBACK,
     }
 }
@@ -270,6 +307,25 @@ mod tests {
             "invalid_discount",
             "return_exceeds",
             "insufficient_stock",
+            "invalid_building_no",
+            "invalid_postal_code",
+            "zatca_invalid_environment",
+            "zatca_invalid_otp",
+            "zatca_invalid_csr_vat_number",
+            "zatca_invalid_csr_invoice_types",
+            "zatca_invalid_csr_field",
+            "zatca_incomplete_seller_vat",
+            "zatca_incomplete_seller_cr_number",
+            "zatca_incomplete_seller_address",
+            "zatca_incomplete_buyer_vat",
+            "zatca_incomplete_buyer_address",
+            "zatca_incomplete_note_reference",
+            "zatca_incomplete_invoice",
+            "zatca_unsupported_zero_rated_line",
+            "zatca_qr_value_too_long",
+            "zatca_invalid_key",
+            "zatca_invalid_certificate",
+            "zatca_not_a_sale",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -294,6 +350,9 @@ mod tests {
             "duplicate_item",
             "duplicate_warehouse",
             "document_entry",
+            "zatca_not_onboarded",
+            "zatca_unreachable",
+            "zatca_rejected",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

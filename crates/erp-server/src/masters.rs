@@ -246,6 +246,12 @@ pub struct PartyOut {
     pub vat_number: Option<String>,
     pub phone: Option<String>,
     pub address: Option<String>,
+    /// Structured national address, needed on standard (B2B) tax invoices.
+    pub street: Option<String>,
+    pub building_no: Option<String>,
+    pub district: Option<String>,
+    pub city: Option<String>,
+    pub postal_code: Option<String>,
     pub account_code: String,
     pub active: bool,
 }
@@ -253,7 +259,8 @@ pub struct PartyOut {
 macro_rules! select_parties {
     () => {
         "SELECT p.id, p.kind, p.name_ar, p.name_en, p.vat_number, p.phone,
-        p.address, a.code AS account_code, p.is_active AS active
+        p.address, p.street, p.building_no, p.district, p.city, p.postal_code,
+        a.code AS account_code, p.is_active AS active
      FROM parties p JOIN accounts a ON a.id = p.account_id"
     };
 }
@@ -298,6 +305,23 @@ pub struct NewParty {
     vat_number: Option<String>,
     phone: Option<String>,
     address: Option<String>,
+    street: Option<String>,
+    building_no: Option<String>,
+    district: Option<String>,
+    city: Option<String>,
+    postal_code: Option<String>,
+}
+
+/// A fixed count of ASCII digits (the national address building number
+/// and postal code), or nothing.
+fn digits(raw: Option<String>, n: usize, code: &'static str) -> Result<Option<String>, ApiError> {
+    let s = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if s.as_deref()
+        .is_some_and(|s| s.len() != n || !s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(ApiError::Unprocessable(code));
+    }
+    Ok(s)
 }
 
 /// `POST /parties`: creates the customer or supplier and its own postable
@@ -315,6 +339,11 @@ pub async fn create_party(
     let vat = vat_number(req.vat_number)?;
     let phone = opt_text(req.phone, 40, "invalid_phone")?;
     let address = opt_text(req.address, SHORT_TEXT_MAX_CHARS, "invalid_address")?;
+    let street = opt_text(req.street, NAME_MAX_CHARS, "invalid_address")?;
+    let building_no = digits(req.building_no, 4, "invalid_building_no")?;
+    let district = opt_text(req.district, NAME_MAX_CHARS, "invalid_address")?;
+    let city = opt_text(req.city, NAME_MAX_CHARS, "invalid_address")?;
+    let postal_code = digits(req.postal_code, 5, "invalid_postal_code")?;
 
     let mut tx = state.pool.begin().await?;
     // One party at a time, so two cannot take the same serial.
@@ -387,8 +416,9 @@ pub async fn create_party(
     .fetch_one(&mut *tx)
     .await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO parties (kind, name_ar, name_en, vat_number, phone, address, account_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        "INSERT INTO parties (kind, name_ar, name_en, vat_number, phone, address, account_id,
+                              street, building_no, district, city, postal_code)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     )
     .bind(kind)
     .bind(&name_ar)
@@ -397,6 +427,11 @@ pub async fn create_party(
     .bind(&phone)
     .bind(&address)
     .bind(account_id)
+    .bind(&street)
+    .bind(&building_no)
+    .bind(&district)
+    .bind(&city)
+    .bind(&postal_code)
     .fetch_one(&mut *tx)
     .await?;
     audit(
@@ -419,6 +454,11 @@ pub async fn create_party(
             vat_number: vat,
             phone,
             address,
+            street,
+            building_no,
+            district,
+            city,
+            postal_code,
             account_code,
             active: true,
         }),
@@ -433,6 +473,11 @@ pub struct PartyChange {
     vat_number: Option<String>,
     phone: Option<String>,
     address: Option<String>,
+    street: Option<String>,
+    building_no: Option<String>,
+    district: Option<String>,
+    city: Option<String>,
+    postal_code: Option<String>,
     active: Option<bool>,
 }
 
@@ -479,6 +524,26 @@ pub async fn update_party(
         p.address = opt_text(req.address, SHORT_TEXT_MAX_CHARS, "invalid_address")?;
         changed.insert("address".into(), json!(p.address));
     }
+    if req.street.is_some() {
+        p.street = opt_text(req.street, NAME_MAX_CHARS, "invalid_address")?;
+        changed.insert("street".into(), json!(p.street));
+    }
+    if req.building_no.is_some() {
+        p.building_no = digits(req.building_no, 4, "invalid_building_no")?;
+        changed.insert("building_no".into(), json!(p.building_no));
+    }
+    if req.district.is_some() {
+        p.district = opt_text(req.district, NAME_MAX_CHARS, "invalid_address")?;
+        changed.insert("district".into(), json!(p.district));
+    }
+    if req.city.is_some() {
+        p.city = opt_text(req.city, NAME_MAX_CHARS, "invalid_address")?;
+        changed.insert("city".into(), json!(p.city));
+    }
+    if req.postal_code.is_some() {
+        p.postal_code = digits(req.postal_code, 5, "invalid_postal_code")?;
+        changed.insert("postal_code".into(), json!(p.postal_code));
+    }
     if let Some(a) = req.active {
         p.active = a;
         changed.insert("active".into(), json!(a));
@@ -488,7 +553,8 @@ pub async fn update_party(
     }
     sqlx::query(
         "UPDATE parties SET name_ar = $2, name_en = $3, vat_number = $4, phone = $5,
-                address = $6, is_active = $7 WHERE id = $1",
+                address = $6, is_active = $7, street = $8, building_no = $9, district = $10,
+                city = $11, postal_code = $12 WHERE id = $1",
     )
     .bind(id)
     .bind(&p.name_ar)
@@ -497,6 +563,11 @@ pub async fn update_party(
     .bind(&p.phone)
     .bind(&p.address)
     .bind(p.active)
+    .bind(&p.street)
+    .bind(&p.building_no)
+    .bind(&p.district)
+    .bind(&p.city)
+    .bind(&p.postal_code)
     .execute(&mut *tx)
     .await?;
     sqlx::query(

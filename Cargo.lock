@@ -1113,6 +1113,7 @@ dependencies = [
  "erp-backup",
  "erp-core",
  "erp-export",
+ "erp-zatca",
  "getrandom 0.4.3",
  "hex",
  "http-body-util",
