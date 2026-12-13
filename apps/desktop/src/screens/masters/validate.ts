@@ -35,3 +35,9 @@ export const qtyOk = (s: string) => clean(s) === "" || /^\d{1,12}(\.\d{1,3})?$/.
 
 /** Optional phone: digits, spaces and + - ( ), at most 40 characters. */
 export const phoneOk = (s: string) => clean(s) === "" || (/^[\d\s+\-()]+$/.test(clean(s)) && clean(s).length <= 40);
+
+/** Optional national-address building number: exactly 4 digits. */
+export const buildingNoOk = (s: string) => clean(s) === "" || /^\d{4}$/.test(clean(s));
+
+/** Optional national-address postal code: exactly 5 digits. */
+export const postalCodeOk = (s: string) => clean(s) === "" || /^\d{5}$/.test(clean(s));

@@ -240,3 +240,18 @@ ul.error { margin: 0; padding-inline-start: 28px; }
   .tax-sheet { box-shadow: none; padding: 0; max-width: none; }
   .tax-sheet th, .tax-totals tr.grand th, .tax-totals tr.grand td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ZATCA e-invoicing (phase 2) */
+.zatca .ok { color: var(--ok); display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.zatca-facts { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 6px 16px; padding: 0 12px 12px; max-width: 760px; margin: 0; }
+.zatca-facts dt { color: var(--grey-500); }
+.zatca-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.zatca-steps { list-style: none; padding: 0 12px; margin: 0; display: grid; gap: 6px; }
+.zatca-steps > li { display: block; }
+.zatca-steps > li.ok svg { color: var(--ok); vertical-align: -3px; }
+.zatca-steps > li.error svg { color: #b91c1c; vertical-align: -3px; }
+.zatca h3 { padding: 0 12px; }
+.address-set { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px 12px; border: 1px solid var(--border, #d1d5db); border-radius: 6px; padding: 8px 12px; }
+.address-set legend { padding: 0 4px; font-weight: 600; }
+.print-actions .ok, .print-actions .hint { background: #fff; padding: 4px 8px; border-radius: 4px; }
+.print-actions .ok { color: var(--ok); display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }

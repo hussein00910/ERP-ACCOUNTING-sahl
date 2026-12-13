@@ -1,7 +1,8 @@
-import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, Boxes, Building2, ClipboardList, FileUser, Handshake, Landmark, ListTree, NotebookPen, Package, PackageMinus, Percent, ReceiptText, Scale, ScrollText, Settings2, ShoppingCart, TrendingUp, Truck, Undo2, UsersRound, Warehouse } from "lucide-react";
+import { BanknoteArrowDown, BanknoteArrowUp, BookOpenText, Boxes, Building2, ClipboardList, FileUser, Handshake, Landmark, ListTree, NotebookPen, Package, PackageMinus, Percent, ReceiptText, Scale, ScrollText, Settings2, ShieldCheck, ShoppingCart, TrendingUp, Truck, Undo2, UsersRound, Warehouse } from "lucide-react";
 import { registerScreen } from "../shell/registry";
 import { AuditScreen } from "./admin/AuditScreen";
 import { UsersScreen } from "./admin/UsersScreen";
+import { ZatcaScreen } from "./admin/ZatcaScreen";
 import { ChartScreen } from "./chart/ChartScreen";
 import { PurchaseInvoicesScreen, SaleInvoicesScreen } from "./invoices/InvoiceListScreen";
 import { PurchaseInvoiceScreen, SaleInvoiceScreen } from "./invoices/InvoiceScreen";
@@ -44,3 +45,4 @@ registerScreen({ id: "users", titleKey: "screen.users", icon: UsersRound, menu: 
 registerScreen({ id: "audit", titleKey: "screen.audit", icon: ScrollText, menu: "admin", permission: "audit.read", component: AuditScreen });
 registerScreen({ id: "company", titleKey: "screen.company", icon: Building2, menu: "admin", permission: "settings.manage", component: CompanyScreen });
 registerScreen({ id: "posting-settings", titleKey: "screen.postingSettings", icon: Settings2, menu: "admin", permission: "settings.manage", component: PostingSettingsScreen });
+registerScreen({ id: "zatca", titleKey: "screen.zatca", icon: ShieldCheck, menu: "admin", permission: "settings.manage", component: ZatcaScreen });

@@ -47,6 +47,12 @@ export interface Party {
   vat_number: string | null;
   phone: string | null;
   address: string | null;
+  /** National address (needed on standard B2B tax invoices). */
+  street: string | null;
+  building_no: string | null;
+  district: string | null;
+  city: string | null;
+  postal_code: string | null;
   account_code: string;
   active: boolean;
 }
@@ -58,6 +64,11 @@ export interface NewParty {
   vat_number?: string;
   phone?: string;
   address?: string;
+  street?: string;
+  building_no?: string;
+  district?: string;
+  city?: string;
+  postal_code?: string;
 }
 
 /** Only the fields sent change; an empty string clears an optional field. */
@@ -67,6 +78,11 @@ export interface PartyChange {
   vat_number?: string;
   phone?: string;
   address?: string;
+  street?: string;
+  building_no?: string;
+  district?: string;
+  city?: string;
+  postal_code?: string;
   active?: boolean;
 }
 
@@ -184,7 +200,69 @@ export interface Invoice {
   issued_at: string;
   /** ZATCA phase-1 QR payload (Base64 TLV); null on purchases or before the company profile has a VAT number. */
   qr: string | null;
+  /** The signed ZATCA (phase 2) document, once this server is onboarded and the sale was signed. */
+  zatca: ZatcaDocument | null;
   lines: InvoiceLine[];
+}
+
+export type ZatcaEnvironment = "developer-portal" | "simulation" | "core";
+export type ZatcaDocStatus = "pending" | "cleared" | "reported" | "rejected";
+
+/** What ZATCA said about one signed invoice. */
+export interface ZatcaDocument {
+  status: ZatcaDocStatus;
+  /** `standard` (B2B, cleared before sharing) or `simplified` (B2C, reported within 24 hours). */
+  profile: "standard" | "simplified";
+  counter: number;
+  uuid: string;
+  invoice_hash: string;
+  qr: string;
+  attempts: number;
+  last_error: string | null;
+  /** ZATCA's validation messages ("code: message"), errors then warnings. */
+  messages: string[];
+  submitted_at: string | null;
+}
+
+/** This server's e-invoicing device (EGS) as registered with ZATCA. */
+export interface ZatcaStatus {
+  onboarded: boolean;
+  environment: ZatcaEnvironment | null;
+  /** `compliance` (checks not all passed) or `ready`. */
+  status: "compliance" | "ready" | null;
+  common_name: string | null;
+  egs_serial: string | null;
+  invoice_types: string | null;
+  onboarded_at: string | null;
+  counter: number;
+  pending: number;
+  cleared: number;
+  reported: number;
+  rejected: number;
+}
+
+export interface ZatcaOnboard {
+  environment: ZatcaEnvironment;
+  otp: string;
+  branch_name?: string;
+  industry?: string;
+}
+
+/** One onboarding step with ZATCA's answer. */
+export interface ZatcaStep {
+  step: string;
+  ok: boolean;
+  http_status: number | null;
+  validation_status: string | null;
+  outcome: string | null;
+  messages: string[];
+  error: string | null;
+}
+
+export interface ZatcaOnboardResult {
+  status: "compliance" | "ready";
+  environment: ZatcaEnvironment;
+  steps: ZatcaStep[];
 }
 
 /** The business that issues the invoices (the seller on tax invoices). */
@@ -616,6 +694,25 @@ export class ApiClient {
   /** Replaces the company profile (needs `settings.manage`). */
   saveCompany(company: Company): Promise<Company> {
     return this.request<Company>("PUT", "/settings/company", company);
+  }
+
+  zatcaStatus(): Promise<ZatcaStatus> {
+    return this.request<ZatcaStatus>("GET", "/zatca");
+  }
+
+  /** Registers this server with ZATCA: CSR, compliance CSID, the six checks, production CSID (needs `settings.manage`). */
+  zatcaOnboard(input: ZatcaOnboard): Promise<ZatcaOnboardResult> {
+    return this.request<ZatcaOnboardResult>("POST", "/zatca/onboard", input);
+  }
+
+  /** Signs (if needed) and sends one sale or return to ZATCA (needs `sales.post`). */
+  sendToZatca(invoiceId: number): Promise<ZatcaDocument> {
+    return this.request<ZatcaDocument>("POST", `/invoices/${invoiceId}/zatca`);
+  }
+
+  /** Resends every pending document. */
+  zatcaRetry(): Promise<{ sent: number; still_pending: number }> {
+    return this.request<{ sent: number; still_pending: number }>("POST", "/zatca/retry");
   }
 
   /** Posts an invoice or a return; the server prices it, moves stock and posts its journal entry. */

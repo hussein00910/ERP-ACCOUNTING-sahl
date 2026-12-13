@@ -1,5 +1,5 @@
 import type { FetchFn } from "../api/client";
-import type { Account, Company, Invoice, InvoiceKind, InvoiceLine, Item, Party, PostingSetting, Warehouse } from "../api/client";
+import type { Account, Company, Invoice, InvoiceKind, InvoiceLine, Item, Party, PostingSetting, Warehouse, ZatcaStatus } from "../api/client";
 
 export interface FakeServerOptions {
   password?: string;
@@ -41,6 +41,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   const company: Company = { name_ar: "", name_en: null, vat_number: null, cr_number: null, street: null, building_no: null, district: null, city: null, postal_code: null, phone: null };
   const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases"];
   const invoices: Invoice[] = [];
+  const zatca: ZatcaStatus = { onboarded: false, environment: null, status: null, common_name: null, egs_serial: null, invoice_types: null, onboarded_at: null, counter: 0, pending: 0, cleared: 0, reported: 0, rejected: 0 };
   const invoiceNo: Record<InvoiceKind, number> = { sale: 0, sale_return: 0, purchase: 0, purchase_return: 0 };
   /** Stock per item: quantity in thousandths and value in halalas (one warehouse is enough for the UI tests). */
   const stock = new Map<number, { qty: bigint; value: bigint }>();
@@ -109,6 +110,30 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       const page = rows.slice(0, limit);
       return json(200, { rows: page, next_before_id: rows.length > limit ? page[page.length - 1]!.id : null });
     }
+    if (url.pathname === "/zatca") return json(200, zatca);
+    if (url.pathname === "/zatca/onboard" && method === "POST") {
+      if (!permissions.includes("settings.manage")) return forbidden();
+      if (!/^\d{6}$/.test(body.otp ?? "")) return err(422, "zatca_invalid_otp", "رمز التحقق (OTP) غير صالح: 6 أرقام من بوابة فاتورة");
+      if (!company.vat_number) return err(422, "zatca_incomplete_seller_vat", "أكمل اسم المنشأة ورقمها الضريبي في بيانات المنشأة");
+      const steps = ["compliance_csid", "compliance_standard_invoice", "compliance_standard_credit_note", "compliance_standard_debit_note", "compliance_simplified_invoice", "compliance_simplified_credit_note", "compliance_simplified_debit_note", "production_csid"].map((step) => ({
+        step, ok: true, http_status: 200, validation_status: step.includes("_csid") ? null : "PASS", outcome: step.includes("_csid") ? null : step.includes("standard") ? "CLEARED" : "REPORTED", messages: [], error: null,
+      }));
+      Object.assign(zatca, { onboarded: true, environment: body.environment, status: "ready", common_name: `SahlERP-${company.vat_number}`, egs_serial: "1-SahlERP|2-0.1.0|3-x", invoice_types: "1100", onboarded_at: "2026-12-13T09:00:00Z" });
+      return json(200, { status: "ready", environment: body.environment, steps });
+    }
+    if (url.pathname === "/zatca/retry" && method === "POST") return json(200, { sent: 0, still_pending: 0 });
+    if (/^\/invoices\/\d+\/zatca$/.test(url.pathname) && method === "POST") {
+      if (zatca.status !== "ready") return err(409, "zatca_not_onboarded", "لم يُسجَّل الجهاز لدى الهيئة بعد");
+      const inv = invoices.find((x) => x.id === Number(url.pathname.split("/")[2]));
+      if (!inv) return err(404, "not_found", "العنصر المطلوب غير موجود");
+      if (!inv.zatca) {
+        const standard = inv.party_vat_number !== null;
+        zatca.counter += 1;
+        zatca[standard ? "cleared" : "reported"] += 1;
+        inv.zatca = { status: standard ? "cleared" : "reported", profile: standard ? "standard" : "simplified", counter: zatca.counter, uuid: "00000000-0000-4000-8000-000000000000", invoice_hash: "hash", qr: inv.qr ?? "", attempts: 1, last_error: null, messages: [], submitted_at: "2026-12-13T09:01:00Z" };
+      }
+      return json(200, inv.zatca);
+    }
     if (url.pathname === "/settings/company") {
       if (method === "PUT") {
         if (!permissions.includes("settings.manage")) return forbidden();
@@ -134,16 +159,18 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       if (method === "GET") return json(200, parties.filter((p) => !url.searchParams.get("kind") || p.kind === url.searchParams.get("kind")));
       if (!permissions.includes("masters.write")) return forbidden();
       if (method === "POST") {
+        if (body.building_no && !/^\d{4}$/.test(body.building_no)) return err(422, "invalid_building_no", "رقم المبنى غير صالح: 4 أرقام");
+        if (body.postal_code && !/^\d{5}$/.test(body.postal_code)) return err(422, "invalid_postal_code", "الرمز البريدي غير صالح: 5 أرقام");
         const group = posting.get(body.kind === "customer" ? "customers_group" : "suppliers_group");
         if (!group) return err(422, "group_not_configured", "لم يُحدَّد الحساب الرئيسي للعملاء أو الموردين في إعدادات الترحيل");
         const serial = parties.filter((p) => p.kind === body.kind).length + 1;
-        const party: Party = { id: parties.length + 1, kind: body.kind, name_ar: body.name_ar, name_en: body.name_en || null, vat_number: body.vat_number || null, phone: body.phone || null, address: body.address || null, account_code: group + String(serial).padStart(4, "0"), active: true };
+        const party: Party = { id: parties.length + 1, kind: body.kind, name_ar: body.name_ar, name_en: body.name_en || null, vat_number: body.vat_number || null, phone: body.phone || null, address: body.address || null, street: body.street || null, building_no: body.building_no || null, district: body.district || null, city: body.city || null, postal_code: body.postal_code || null, account_code: group + String(serial).padStart(4, "0"), active: true };
         parties.push(party);
         return json(201, party);
       }
       const p = parties.find((x) => x.id === Number(url.pathname.split("/")[2]));
       if (!p) return err(404, "not_found", "العنصر المطلوب غير موجود");
-      for (const k of ["name_ar", "name_en", "vat_number", "phone", "address"] as const) if (body[k] !== undefined) p[k] = body[k] || null!;
+      for (const k of ["name_ar", "name_en", "vat_number", "phone", "address", "street", "building_no", "district", "city", "postal_code"] as const) if (body[k] !== undefined) p[k] = body[k] || null!;
       if (body.active !== undefined) p.active = body.active;
       return json(200, p);
     }
@@ -220,7 +247,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       }
       const sum = (f: "net" | "vat") => lines.reduce((a, l) => a + halalas(l[f]), 0n);
       const party = parties.find((p) => p.id === partyId);
-      const inv: Invoice = { id: invoices.length + 1, kind, number: ++invoiceNo[kind], date: body.date, payment: body.payment, party_id: partyId, party_name: party?.name_ar ?? null, party_vat_number: party?.vat_number ?? null, warehouse_id: original?.warehouse_id ?? body.warehouse_id ?? 1, original_id: original?.id ?? null, original_number: original?.number ?? null, party_ref: body.party_ref ?? null, memo: body.memo ?? "", net: decimal(sum("net")), vat: decimal(sum("vat")), total: decimal(sum("net") + sum("vat")), entry_id: nextEntry++, created_by: "admin", created_at: "2026-12-11T09:30:00Z", issued_at: "2026-12-11T09:30:00Z", qr: null, lines };
+      const inv: Invoice = { id: invoices.length + 1, kind, number: ++invoiceNo[kind], date: body.date, payment: body.payment, party_id: partyId, party_name: party?.name_ar ?? null, party_vat_number: party?.vat_number ?? null, warehouse_id: original?.warehouse_id ?? body.warehouse_id ?? 1, original_id: original?.id ?? null, original_number: original?.number ?? null, party_ref: body.party_ref ?? null, memo: body.memo ?? "", net: decimal(sum("net")), vat: decimal(sum("vat")), total: decimal(sum("net") + sum("vat")), entry_id: nextEntry++, created_by: "admin", created_at: "2026-12-11T09:30:00Z", issued_at: "2026-12-11T09:30:00Z", qr: null, zatca: null, lines };
       if ((kind === "sale" || kind === "sale_return") && company.name_ar && company.vat_number) inv.qr = tlvQr([company.name_ar, company.vat_number, inv.issued_at, inv.total, inv.vat]);
       invoices.push(inv);
       return json(201, inv);

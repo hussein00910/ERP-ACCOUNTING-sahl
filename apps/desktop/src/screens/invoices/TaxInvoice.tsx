@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Printer, TriangleAlert, X } from "lucide-react";
+import { CircleCheck, Printer, Send, TriangleAlert, X } from "lucide-react";
 import qrcode from "qrcode-generator";
-import type { Company, Invoice } from "../../api/client";
+import type { Company, Invoice, ZatcaDocument } from "../../api/client";
 import { errorText } from "../../api/errors";
 import { useI18n } from "../../i18n/I18n";
 import { formatMoney } from "../../lib/money";
@@ -94,9 +94,23 @@ const address = (c: Company) => [c.building_no, c.street, c.district, c.city, c.
  */
 export function TaxInvoice({ invoice, onClose }: { invoice: Invoice; onClose: () => void }) {
   const { t, lang } = useI18n();
-  const { client } = useActiveSession();
+  const { client, can } = useActiveSession();
   const [company, setCompany] = useState<Company | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [zatca, setZatca] = useState<ZatcaDocument | null>(invoice.zatca ?? null);
+  const [sending, setSending] = useState(false);
+
+  async function send() {
+    setSending(true);
+    setError(null);
+    try {
+      setZatca(await client.sendToZatca(invoice.id));
+    } catch (err) {
+      setError(errorText(err, lang, t));
+    } finally {
+      setSending(false);
+    }
+  }
 
   useEffect(() => {
     client.company().then(setCompany, (err: unknown) => setError(errorText(err, lang, t)));
@@ -112,7 +126,10 @@ export function TaxInvoice({ invoice, onClose }: { invoice: Invoice; onClose: ()
     };
   }, [onClose]);
 
-  const svg = useMemo(() => (invoice.qr ? qrSvg(invoice.qr) : null), [invoice.qr]);
+  // Once signed for ZATCA, the QR (tags 1-9) comes from the signed or cleared document.
+  const qrPayload = zatca?.qr ?? invoice.qr;
+  const svg = useMemo(() => (qrPayload ? qrSvg(qrPayload) : null), [qrPayload]);
+  const accepted = zatca?.status === "cleared" || zatca?.status === "reported";
   const isReturn = invoice.kind === "sale_return";
   const missing = company !== null && (!company.name_ar || !company.vat_number);
 
@@ -130,7 +147,23 @@ export function TaxInvoice({ invoice, onClose }: { invoice: Invoice; onClose: ()
             {error}
           </span>
         )}
-        {(missing || (company && !invoice.qr)) && (
+        <span className={accepted ? "ok" : zatca?.status === "rejected" ? "error" : "hint"} role="status" data-testid="zatca-status">
+          {accepted && <CircleCheck size={16} aria-hidden />} {t(`zatca.doc.${zatca?.status ?? "unsigned"}`)}
+          {zatca?.last_error && <bdi dir="ltr"> ({zatca.last_error})</bdi>}
+        </span>
+        {!accepted && zatca?.status !== "rejected" && can("sales.post") && (
+          <button className="btn" onClick={() => void send()} disabled={sending}>
+            <Send size={16} aria-hidden /> {t("zatca.send")}
+          </button>
+        )}
+        {zatca && zatca.messages.length > 0 && (
+          <ul className="hint" dir="ltr">
+            {zatca.messages.map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        )}
+        {(missing || (company && !qrPayload)) && (
           <span className="warn" role="alert">
             <TriangleAlert size={16} aria-hidden /> {t("tax.noQr")}
           </span>

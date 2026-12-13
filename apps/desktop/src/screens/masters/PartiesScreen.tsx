@@ -5,7 +5,7 @@ import { errorText } from "../../api/errors";
 import { useI18n } from "../../i18n/I18n";
 import { useActiveSession } from "../../session/Session";
 import { Feedback, Field, matches } from "./common";
-import { clean, nameOk, phoneOk, vatNumberOk } from "./validate";
+import { buildingNoOk, clean, nameOk, phoneOk, postalCodeOk, vatNumberOk } from "./validate";
 
 interface Form {
   name_ar: string;
@@ -13,10 +13,27 @@ interface Form {
   vat_number: string;
   phone: string;
   address: string;
+  street: string;
+  building_no: string;
+  district: string;
+  city: string;
+  postal_code: string;
   active: boolean;
 }
 
-const EMPTY: Form = { name_ar: "", name_en: "", vat_number: "", phone: "", address: "", active: true };
+const EMPTY: Form = {
+  name_ar: "",
+  name_en: "",
+  vat_number: "",
+  phone: "",
+  address: "",
+  street: "",
+  building_no: "",
+  district: "",
+  city: "",
+  postal_code: "",
+  active: true,
+};
 
 const formOf = (p: Party): Form => ({
   name_ar: p.name_ar,
@@ -24,6 +41,11 @@ const formOf = (p: Party): Form => ({
   vat_number: p.vat_number ?? "",
   phone: p.phone ?? "",
   address: p.address ?? "",
+  street: p.street ?? "",
+  building_no: p.building_no ?? "",
+  district: p.district ?? "",
+  city: p.city ?? "",
+  postal_code: p.postal_code ?? "",
   active: p.active,
 });
 
@@ -72,7 +94,8 @@ function PartiesScreen({ kind }: { kind: PartyKind }) {
     setOpen(true);
   };
 
-  const valid = nameOk(form.name_ar) && vatNumberOk(form.vat_number) && phoneOk(form.phone);
+  const valid =
+    nameOk(form.name_ar) && vatNumberOk(form.vat_number) && phoneOk(form.phone) && buildingNoOk(form.building_no) && postalCodeOk(form.postal_code);
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -84,6 +107,11 @@ function PartiesScreen({ kind }: { kind: PartyKind }) {
       vat_number: clean(form.vat_number),
       phone: clean(form.phone),
       address: form.address.trim(),
+      street: form.street.trim(),
+      building_no: clean(form.building_no),
+      district: form.district.trim(),
+      city: form.city.trim(),
+      postal_code: clean(form.postal_code),
     };
     setBusy(true);
     setError(null);
@@ -190,6 +218,26 @@ function PartiesScreen({ kind }: { kind: PartyKind }) {
             <Field label={t("masters.address")}>
               <input value={form.address} onChange={set("address")} aria-label={t("masters.address")} />
             </Field>
+            {kind === "customer" && (
+              <fieldset className="address-set">
+                <legend>{t("parties.nationalAddress")}</legend>
+                <Field label={t("company.buildingNo")} error={tried && !buildingNoOk(form.building_no) && t("masters.err.buildingNo")}>
+                  <input value={form.building_no} onChange={set("building_no")} aria-label={t("company.buildingNo")} dir="ltr" inputMode="numeric" maxLength={4} />
+                </Field>
+                <Field label={t("company.street")}>
+                  <input value={form.street} onChange={set("street")} aria-label={t("company.street")} />
+                </Field>
+                <Field label={t("company.district")}>
+                  <input value={form.district} onChange={set("district")} aria-label={t("company.district")} />
+                </Field>
+                <Field label={t("company.city")}>
+                  <input value={form.city} onChange={set("city")} aria-label={t("company.city")} />
+                </Field>
+                <Field label={t("company.postalCode")} error={tried && !postalCodeOk(form.postal_code) && t("masters.err.postalCode")}>
+                  <input value={form.postal_code} onChange={set("postal_code")} aria-label={t("company.postalCode")} dir="ltr" inputMode="numeric" maxLength={5} />
+                </Field>
+              </fieldset>
+            )}
             {editing && (
               <label className="inline">
                 <input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} /> {t("users.active")}

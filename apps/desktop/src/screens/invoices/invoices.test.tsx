@@ -31,6 +31,11 @@ const party = (id: number, kind: Party["kind"], name_ar: string, account_code: s
   vat_number: null,
   phone: null,
   address: null,
+  street: null,
+  building_no: null,
+  district: null,
+  city: null,
+  postal_code: null,
   account_code,
   active: true,
 });
