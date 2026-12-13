@@ -729,13 +729,17 @@ struct DocRow {
 
 /// Sends the signed document of `invoice_id` unless ZATCA accepted it
 /// already. A network failure leaves it pending for a later retry.
+///
+/// The document row stays locked while ZATCA answers, so a background send
+/// and a manual one never submit the same invoice twice.
 pub(crate) async fn submit(pool: &sqlx::PgPool, invoice_id: i64) -> Result<(), ApiError> {
+    let mut tx = pool.begin().await?;
     let doc: Option<DocRow> = sqlx::query_as(
         "SELECT profile, invoice_hash, signed_xml, uuid, qr, status
-         FROM zatca_documents WHERE invoice_id = $1",
+         FROM zatca_documents WHERE invoice_id = $1 FOR UPDATE",
     )
     .bind(invoice_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some(doc) = doc else {
         return Err(ApiError::NotFound);
@@ -743,7 +747,9 @@ pub(crate) async fn submit(pool: &sqlx::PgPool, invoice_id: i64) -> Result<(), A
     if doc.status != "pending" {
         return Ok(());
     }
-    let egs: Option<EgsRow> = sqlx::query_as(select_egs!()).fetch_optional(pool).await?;
+    let egs: Option<EgsRow> = sqlx::query_as(select_egs!())
+        .fetch_optional(&mut *tx)
+        .await?;
     let egs = egs.ok_or(ApiError::Conflict("zatca_not_onboarded"))?;
     let csid = egs
         .production()
@@ -768,7 +774,7 @@ pub(crate) async fn submit(pool: &sqlx::PgPool, invoice_id: i64) -> Result<(), A
             )
             .bind(invoice_id)
             .bind(e.to_string())
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
         }
         Ok(a) => {
@@ -799,10 +805,11 @@ pub(crate) async fn submit(pool: &sqlx::PgPool, invoice_id: i64) -> Result<(), A
             .bind(&cleared)
             .bind(&qr)
             .bind((status == "pending").then(|| format!("HTTP {}", a.status)))
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
         }
     }
+    tx.commit().await?;
     Ok(())
 }
 
