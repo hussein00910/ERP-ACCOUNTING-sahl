@@ -255,3 +255,16 @@ ul.error { margin: 0; padding-inline-start: 28px; }
 .address-set legend { padding: 0 4px; font-weight: 600; }
 .print-actions .ok, .print-actions .hint { background: #fff; padding: 4px 8px; border-radius: 4px; }
 .print-actions .ok { color: var(--ok); display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+
+/* Quotations and stock documents */
+.btn.danger { color: #b42318; border-color: #f1b5ae; }
+.btn.danger:hover:not(:disabled) { background: #fdecea; }
+.badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--grey-200); color: var(--grey-500); white-space: nowrap; }
+.badge.open { background: #e0eefc; color: #1d4f91; }
+.badge.converted { background: #ddf4e4; color: #1e6b37; }
+.badge.cancelled { background: var(--grey-200); color: var(--grey-500); text-decoration: line-through; }
+.badge.expired { background: #fdf0d5; color: #8a5a00; }
+.invoice-detail form.convert { margin-block-start: 12px; align-items: end; }
+.grid td.plus { color: #1e6b37; }
+.grid td.minus { color: #b42318; }
+.grid tr.opening td, .grid tr.closing td { font-weight: 600; background: var(--grey-50); }

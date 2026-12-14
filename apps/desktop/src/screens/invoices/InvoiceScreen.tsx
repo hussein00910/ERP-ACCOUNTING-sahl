@@ -1,12 +1,13 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { CheckCircle2, FilePlus2, Plus, Printer, Send, Trash2 } from "lucide-react";
-import type { Invoice, InvoiceLineInput, Item, Party, Payment, Warehouse } from "../../api/client";
+import type { Invoice, InvoiceLineInput, Item, Party, Payment, Quotation, Warehouse } from "../../api/client";
 import { errorText } from "../../api/errors";
 import { useI18n } from "../../i18n/I18n";
 import type { MessageKey } from "../../i18n/ar";
 import { formatMoney, normalizeDigits, parseMoney } from "../../lib/money";
 import { useActiveSession } from "../../session/Session";
 import { isValidDate, today } from "../journal/entry";
+import { QuotationPrint } from "./QuotationPrint";
 import { TaxInvoice } from "./TaxInvoice";
 import { formatRate, halalas, lineAmounts, parseQty, qtyWire, rateBp, showMoney, sumAmounts, type LineAmounts } from "./calc";
 
@@ -81,7 +82,7 @@ export function checkRow(row: Row, items: readonly Item[], side: InvoiceSide): R
  * the customer's or supplier's own account. Posting moves the stock and
  * writes the journal entry in one step on the server.
  */
-export function InvoiceScreen({ side }: { side: InvoiceSide }) {
+export function InvoiceScreen({ side, quote = false }: { side: InvoiceSide; quote?: boolean }) {
   const { t, lang } = useI18n();
   const { client, can } = useActiveSession();
   const listId = useId();
@@ -99,7 +100,9 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [validUntil, setValidUntil] = useState("");
   const [posted, setPosted] = useState<Invoice | null>(null);
+  const [postedQuote, setPostedQuote] = useState<Quotation | null>(null);
   const [printing, setPrinting] = useState(false);
   const sale = side === "sale";
   const canPost = can(sale ? "sales.post" : "purchases.post");
@@ -129,7 +132,8 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
 
   const headerErrors: MessageKey[] = [];
   if (!isValidDate(date)) headerErrors.push("journal.err.date");
-  if (payment === "credit" && !partyId) headerErrors.push(sale ? "invoice.err.customer" : "invoice.err.supplier");
+  if (quote && validUntil && (!isValidDate(validUntil) || validUntil < date)) headerErrors.push("quote.err.validUntil");
+  if (!quote && payment === "credit" && !partyId) headerErrors.push(sale ? "invoice.err.customer" : "invoice.err.supplier");
   if (used.length === 0) headerErrors.push("invoice.err.noLines");
   const valid = headerErrors.length === 0 && used.every((c) => Object.keys(c.errors).length === 0);
 
@@ -139,6 +143,7 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
     setRows([emptyRow(), emptyRow(), emptyRow()]);
     setPartyRef("");
     setMemo("");
+    setValidUntil("");
     setTried(false);
   }
 
@@ -159,6 +164,18 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
     });
     setBusy(true);
     try {
+      if (quote) {
+        const q = await client.createQuotation({
+          date,
+          valid_until: validUntil || undefined,
+          party_id: partyId ? Number(partyId) : undefined,
+          memo: memo.trim() || undefined,
+          lines: lines.map((l) => ({ item_id: l.item_id!, qty: l.qty, price: l.price, discount: l.discount })),
+        });
+        setPostedQuote(q);
+        reset();
+        return;
+      }
       const inv = await client.createInvoice({
         kind: side,
         date,
@@ -192,6 +209,12 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
           <span>{t("journal.date")}</span>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} aria-invalid={tried && !isValidDate(date)} />
         </label>
+        {quote ? (
+          <label className="field">
+            <span>{t("quote.validUntil")}</span>
+            <input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} aria-invalid={tried && headerErrors.includes("quote.err.validUntil")} />
+          </label>
+        ) : (
         <label className="field">
           <span>{t("invoice.payment")}</span>
           <select value={payment} onChange={(e) => setPayment(e.target.value as Payment)}>
@@ -199,10 +222,11 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
             <option value="credit">{t("invoice.credit")}</option>
           </select>
         </label>
+        )}
         <label className="field">
           <span>{t(sale ? "invoice.customer" : "invoice.supplier")}</span>
           <select value={partyId} onChange={(e) => setPartyId(e.target.value)} aria-invalid={tried && payment === "credit" && !partyId}>
-            <option value="">{t(payment === "cash" ? "invoice.cashParty" : "invoice.choose")}</option>
+            <option value="">{t(quote ? "quote.walkIn" : payment === "cash" ? "invoice.cashParty" : "invoice.choose")}</option>
             {parties.map((p) => (
               <option key={p.id} value={p.id}>
                 {name(p)}
@@ -210,6 +234,7 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
             ))}
           </select>
         </label>
+        {!quote && (
         <label className="field">
           <span>{t("invoice.warehouse")}</span>
           <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
@@ -220,6 +245,7 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
             ))}
           </select>
         </label>
+        )}
         {!sale && (
           <label className="field">
             <span>{t("invoice.partyRef")}</span>
@@ -369,10 +395,20 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
         </div>
       )}
       {posted && printing && <TaxInvoice invoice={posted} onClose={() => setPrinting(false)} />}
+      {postedQuote && (
+        <div className="posted" role="status">
+          <CheckCircle2 size={18} aria-hidden />
+          {t("quote.saved")} {postedQuote.number} — {t("invoice.total")} {formatMoney(halalas(postedQuote.total))}
+          <button type="button" className="btn" onClick={() => setPrinting(true)}>
+            <Printer size={16} aria-hidden /> {t("quote.print")}
+          </button>
+        </div>
+      )}
+      {postedQuote && printing && <QuotationPrint quotation={postedQuote} onClose={() => setPrinting(false)} />}
 
       <div className="actions-bar">
         <button type="submit" className="btn primary" disabled={busy}>
-          <Send size={16} aria-hidden /> {t("invoice.post")}
+          <Send size={16} aria-hidden /> {t(quote ? "quote.save" : "invoice.post")}
         </button>
         <button
           type="button"
@@ -380,6 +416,7 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
           onClick={() => {
             reset();
             setPosted(null);
+            setPostedQuote(null);
             setServerError(null);
           }}
         >
@@ -391,4 +428,5 @@ export function InvoiceScreen({ side }: { side: InvoiceSide }) {
 }
 
 export const SaleInvoiceScreen = () => <InvoiceScreen side="sale" />;
+export const QuotationScreen = () => <InvoiceScreen side="sale" quote />;
 export const PurchaseInvoiceScreen = () => <InvoiceScreen side="purchase" />;

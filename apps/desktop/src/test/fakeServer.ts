@@ -1,5 +1,5 @@
 import type { FetchFn } from "../api/client";
-import type { Account, Company, Invoice, InvoiceKind, InvoiceLine, Item, Party, PostingSetting, Warehouse, ZatcaStatus } from "../api/client";
+import type { Account, Adjustment, Company, Invoice, InvoiceKind, InvoiceLine, Item, Party, PostingSetting, Quotation, Warehouse, ZatcaStatus } from "../api/client";
 
 export interface FakeServerOptions {
   password?: string;
@@ -39,8 +39,10 @@ export function fakeServer(opts: FakeServerOptions = {}) {
   const warehouses: Warehouse[] = [{ id: 1, code: "01", name_ar: "المستودع الرئيسي", name_en: "Main warehouse", branch_id: 1, active: true }];
   const posting = new Map<string, string>();
   const company: Company = { name_ar: "", name_en: null, vat_number: null, cr_number: null, street: null, building_no: null, district: null, city: null, postal_code: null, phone: null };
-  const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases"];
+  const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases", "stock_adjustment"];
   const invoices: Invoice[] = [];
+  const quotations: Quotation[] = [];
+  const adjustments: Adjustment[] = [];
   const zatca: ZatcaStatus = { onboarded: false, environment: null, status: null, common_name: null, egs_serial: null, invoice_types: null, onboarded_at: null, counter: 0, pending: 0, cleared: 0, reported: 0, rejected: 0 };
   const invoiceNo: Record<InvoiceKind, number> = { sale: 0, sale_return: 0, purchase: 0, purchase_return: 0 };
   /** Stock per item: quantity in thousandths and value in halalas (one warehouse is enough for the UI tests). */
@@ -277,6 +279,74 @@ export function fakeServer(opts: FakeServerOptions = {}) {
           }),
       );
     }
+    if (url.pathname === "/quotations" && method === "POST") {
+      if (!permissions.includes("sales.post")) return forbidden();
+      if (body.valid_until && body.valid_until < body.date) return err(422, "invalid_valid_until", "تاريخ انتهاء العرض غير صالح: يجب ألا يسبق تاريخ العرض");
+      const lines: Quotation["lines"] = [];
+      for (const [n, l] of (body.lines as Record<string, unknown>[]).entries()) {
+        const item = items.find((i) => i.id === l.item_id && i.active);
+        if (!item) return err(422, "unknown_item", "الصنف غير موجود أو موقوف");
+        const q = milli(String(l.qty));
+        const price = l.price === undefined ? halalas(item.sale_price) : halalas(l.price);
+        const discount = l.discount === undefined ? 0n : halalas(l.discount);
+        const net = round(q, price, 1000n) - discount;
+        const vat = round(net, halalas(item.vat_rate), 10000n);
+        lines.push({ line_no: n + 1, item_id: item.id, item_code: item.code, item_name_ar: item.name_ar, item_name_en: item.name_en, unit_ar: item.unit_ar, unit_en: item.unit_en, qty: qtyText(q), price: decimal(price), discount: decimal(discount), net: decimal(net), vat_rate: item.vat_rate, vat: decimal(vat), total: decimal(net + vat) });
+      }
+      const sum = (f: "net" | "vat") => lines.reduce((a, l) => a + halalas(l[f]), 0n);
+      const party = parties.find((p) => p.id === body.party_id);
+      const q: Quotation = { id: quotations.length + 1, number: quotations.length + 1, date: body.date, valid_until: body.valid_until ?? null, expired: false, status: "open", party_id: party?.id ?? null, party_name: party?.name_ar ?? null, party_name_en: party?.name_en ?? null, party_vat_number: party?.vat_number ?? null, memo: body.memo ?? "", net: decimal(sum("net")), vat: decimal(sum("vat")), total: decimal(sum("net") + sum("vat")), invoice_id: null, invoice_number: null, created_by: "admin", created_at: "2026-12-14T09:30:00Z", lines };
+      quotations.push(q);
+      log("quotation.create", q.id);
+      return json(201, q);
+    }
+    if (url.pathname === "/quotations" && method === "GET") {
+      const st = url.searchParams.get("status");
+      return json(200, quotations.filter((q) => !st || q.status === st).reverse().map((q) => ({ ...q, lines: [] })));
+    }
+    const quoteAction = /^\/quotations\/(\d+)(?:\/(cancel|convert))?$/.exec(url.pathname);
+    if (quoteAction) {
+      const q = quotations.find((x) => x.id === Number(quoteAction[1]));
+      if (!q) return err(404, "not_found", "العنصر المطلوب غير موجود");
+      if (!quoteAction[2]) return json(200, q);
+      if (q.status !== "open") return err(409, "quotation_closed", "عرض السعر محوَّل أو ملغى ولا يمكن تغييره");
+      if (quoteAction[2] === "cancel") {
+        q.status = "cancelled";
+        return json(200, q);
+      }
+      const res = await fetch(new URL("/invoices", url).toString(), {
+        method: "POST",
+        headers: init?.headers,
+        body: JSON.stringify({ kind: "sale", date: body.date, payment: body.payment, party_id: q.party_id ?? undefined, warehouse_id: body.warehouse_id, memo: `عرض سعر رقم ${q.number}`, lines: q.lines.map((l) => ({ item_id: l.item_id, qty: l.qty, price: l.price, discount: l.discount })) }),
+      });
+      if (res.status !== 201) return res;
+      const inv = (await res.clone().json()) as Invoice;
+      Object.assign(q, { status: "converted", invoice_id: inv.id, invoice_number: inv.number });
+      return res;
+    }
+    if (url.pathname === "/stock/adjustments" && method === "POST") {
+      if (!permissions.includes("inventory.post")) return forbidden();
+      const lines: Adjustment["lines"] = [];
+      let total = 0n;
+      for (const [n, l] of (body.lines as Record<string, unknown>[]).entries()) {
+        const item = items.find((i) => i.id === l.item_id)!;
+        const b = stock.get(item.id) ?? { qty: 0n, value: 0n };
+        const counted = l.counted === undefined ? null : milli(String(l.counted));
+        const raw = String(l.qty ?? "0");
+        const change = counted !== null ? counted - b.qty : raw.startsWith("-") ? -milli(raw.slice(1)) : milli(raw);
+        if (-change > b.qty) return err(422, "insufficient_stock", "الكمية غير متوفرة في المستودع");
+        if (change > 0n && l.unit_cost === undefined && b.qty === 0n) return err(422, "cost_required", "أدخل تكلفة الوحدة");
+        const value = change > 0n ? (l.unit_cost !== undefined ? round(change, halalas(l.unit_cost), 1000n) : round(b.value, change, b.qty)) : change < 0n ? -(b.qty === -change ? b.value : round(b.value, -change, b.qty)) : 0n;
+        stock.set(item.id, { qty: b.qty + change, value: b.value + value });
+        total += value;
+        lines.push({ line_no: n + 1, item_id: item.id, item_code: item.code, item_name_ar: item.name_ar, item_name_en: item.name_en, unit_ar: item.unit_ar, book_qty: qtyText(b.qty), counted_qty: counted === null ? null : qtyText(counted), qty: change < 0n ? "-" + qtyText(-change) : qtyText(change), value: signedDecimal(value) });
+      }
+      const a: Adjustment = { id: adjustments.length + 1, number: adjustments.length + 1, kind: body.kind, date: body.date, warehouse_id: body.warehouse_id, warehouse_code: "01", warehouse_name_ar: "المستودع الرئيسي", warehouse_name_en: "Main warehouse", memo: body.memo ?? "", value: signedDecimal(total), entry_id: total === 0n ? null : nextEntry++, created_by: "admin", created_at: "2026-12-14T09:30:00Z", lines };
+      adjustments.push(a);
+      return json(201, a);
+    }
+    if (url.pathname === "/stock/adjustments" && method === "GET") return json(200, [...adjustments].reverse().map((a) => ({ ...a, lines: [] })));
+    if (url.pathname === "/stock/transfers" && method === "GET") return json(200, []);
     if (url.pathname === "/reports/vat") {
       if (!permissions.includes("reports.read")) return forbidden();
       const from = url.searchParams.get("from")!;
@@ -498,6 +568,8 @@ export function fakeServer(opts: FakeServerOptions = {}) {
 
   return {
     fetch,
+    quotations,
+    adjustments,
     users,
     audit,
     calls,

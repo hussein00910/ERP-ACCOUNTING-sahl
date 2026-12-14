@@ -19,6 +19,7 @@ export const POSTING_RULES: Record<PostingKey, { kind: AccountKind; group: boole
   inventory: { kind: "asset", group: false },
   cogs: { kind: "expense", group: false },
   purchases: { kind: "expense", group: false },
+  stock_adjustment: { kind: "expense", group: false },
 };
 
 /** The accounts a setting may point to. */

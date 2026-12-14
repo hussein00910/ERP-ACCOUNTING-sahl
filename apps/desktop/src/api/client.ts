@@ -128,7 +128,7 @@ export interface ItemInput {
   active?: boolean;
 }
 
-export const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases"] as const;
+export const POSTING_KEYS = ["customers_group", "suppliers_group", "cash", "sales", "sales_returns", "vat_output", "vat_input", "inventory", "cogs", "purchases", "stock_adjustment"] as const;
 export type PostingKey = (typeof POSTING_KEYS)[number];
 
 /** Sales and purchase documents. A return points to the invoice it returns. */
@@ -320,6 +320,206 @@ export interface VatReport {
   output_vat: string;
   input_vat: string;
   net_vat: string;
+}
+
+// ---- Quotations and stock documents
+
+export type QuotationStatus = "open" | "converted" | "cancelled";
+
+export interface QuotationLineInput {
+  item_id: number;
+  qty: string;
+  price?: string;
+  discount?: string;
+}
+
+export interface NewQuotation {
+  date: string;
+  /** Last day the offer holds; none means no limit. */
+  valid_until?: string;
+  /** Without a customer the quotation can only become a cash invoice. */
+  party_id?: number;
+  memo?: string;
+  lines: QuotationLineInput[];
+}
+
+export interface QuotationLine {
+  line_no: number;
+  item_id: number;
+  item_code: string;
+  item_name_ar: string;
+  item_name_en: string | null;
+  unit_ar: string;
+  unit_en: string | null;
+  qty: string;
+  price: string;
+  discount: string;
+  net: string;
+  vat_rate: string;
+  vat: string;
+  total: string;
+}
+
+export interface Quotation {
+  id: number;
+  number: number;
+  date: string;
+  valid_until: string | null;
+  /** Open but past its last valid day. */
+  expired: boolean;
+  status: QuotationStatus;
+  party_id: number | null;
+  party_name: string | null;
+  party_name_en: string | null;
+  party_vat_number: string | null;
+  memo: string;
+  net: string;
+  vat: string;
+  total: string;
+  invoice_id: number | null;
+  invoice_number: number | null;
+  created_by: string;
+  created_at: string;
+  /** Empty in lists. */
+  lines: QuotationLine[];
+}
+
+export interface QuotationFilter {
+  status?: QuotationStatus;
+  from?: string;
+  to?: string;
+}
+
+export interface ConvertQuotation {
+  date: string;
+  payment: Payment;
+  warehouse_id?: number;
+  memo?: string;
+}
+
+/** `adjust`: signed quantity changes. `count`: counted quantities from a stocktake. */
+export type AdjustmentKind = "adjust" | "count";
+
+export interface AdjustmentLineInput {
+  item_id: number;
+  /** Signed change (adjust). */
+  qty?: string;
+  /** Counted quantity (count). */
+  counted?: string;
+  /** Cost of each unit added; defaults to the average cost. */
+  unit_cost?: string;
+}
+
+export interface NewAdjustment {
+  kind: AdjustmentKind;
+  date: string;
+  warehouse_id: number;
+  memo?: string;
+  lines: AdjustmentLineInput[];
+}
+
+export interface AdjustmentLine {
+  line_no: number;
+  item_id: number;
+  item_code: string;
+  item_name_ar: string;
+  item_name_en: string | null;
+  unit_ar: string;
+  book_qty: string;
+  counted_qty: string | null;
+  qty: string;
+  value: string;
+}
+
+export interface Adjustment {
+  id: number;
+  number: number;
+  kind: AdjustmentKind;
+  date: string;
+  warehouse_id: number;
+  warehouse_code: string;
+  warehouse_name_ar: string;
+  warehouse_name_en: string | null;
+  memo: string;
+  /** Signed value posted (increase positive). */
+  value: string;
+  /** Null when the net value is zero. */
+  entry_id: number | null;
+  created_by: string;
+  created_at: string;
+  lines: AdjustmentLine[];
+}
+
+export interface NewTransfer {
+  date: string;
+  from_warehouse_id: number;
+  to_warehouse_id: number;
+  memo?: string;
+  lines: { item_id: number; qty: string }[];
+}
+
+export interface TransferLine {
+  line_no: number;
+  item_id: number;
+  item_code: string;
+  item_name_ar: string;
+  item_name_en: string | null;
+  unit_ar: string;
+  qty: string;
+  value: string;
+}
+
+export interface Transfer {
+  id: number;
+  number: number;
+  date: string;
+  from_warehouse_id: number;
+  from_warehouse_code: string;
+  from_warehouse_name_ar: string;
+  to_warehouse_id: number;
+  to_warehouse_code: string;
+  to_warehouse_name_ar: string;
+  memo: string;
+  value: string;
+  created_by: string;
+  created_at: string;
+  lines: TransferLine[];
+}
+
+export type MovementDocType = "sale" | "sale_return" | "purchase" | "purchase_return" | "adjust" | "count" | "transfer_in" | "transfer_out";
+
+export interface MovementRow {
+  date: string;
+  doc_type: MovementDocType;
+  doc_id: number;
+  doc_number: number;
+  warehouse_code: string;
+  party_name: string | null;
+  qty_in: string;
+  qty_out: string;
+  value: string;
+  balance_qty: string;
+  balance_value: string;
+}
+
+export interface ItemMovement {
+  item_id: number;
+  item_code: string;
+  item_name_ar: string;
+  item_name_en: string | null;
+  unit_ar: string;
+  unit_en: string | null;
+  warehouse_id: number | null;
+  from: string;
+  to: string;
+  opening_qty: string;
+  opening_value: string;
+  total_in: string;
+  total_out: string;
+  closing_qty: string;
+  closing_value: string;
+  rows: MovementRow[];
+  truncated: boolean;
 }
 
 export interface PostingSetting {
@@ -732,6 +932,59 @@ export class ApiClient {
   /** Stock items with quantity, value and average cost, in one warehouse or all. */
   stock(warehouseId?: number): Promise<StockRow[]> {
     return this.request<StockRow[]>("GET", "/stock" + query({ warehouse_id: warehouseId ? String(warehouseId) : undefined }));
+  }
+
+  createQuotation(input: NewQuotation): Promise<Quotation> {
+    return this.request<Quotation>("POST", "/quotations", input);
+  }
+
+  /** Newest first, without lines. */
+  listQuotations(filter: QuotationFilter = {}): Promise<Quotation[]> {
+    return this.request<Quotation[]>("GET", "/quotations" + query({ ...filter }));
+  }
+
+  getQuotation(id: number): Promise<Quotation> {
+    return this.request<Quotation>("GET", `/quotations/${id}`);
+  }
+
+  cancelQuotation(id: number): Promise<Quotation> {
+    return this.request<Quotation>("POST", `/quotations/${id}/cancel`);
+  }
+
+  /** Posts a sales invoice from an open quotation. */
+  convertQuotation(id: number, input: ConvertQuotation): Promise<Invoice> {
+    return this.request<Invoice>("POST", `/quotations/${id}/convert`, input);
+  }
+
+  /** Posts a stock adjustment or stocktake and its journal entry (needs `inventory.post`). */
+  createAdjustment(input: NewAdjustment): Promise<Adjustment> {
+    return this.request<Adjustment>("POST", "/stock/adjustments", input);
+  }
+
+  listAdjustments(): Promise<Adjustment[]> {
+    return this.request<Adjustment[]>("GET", "/stock/adjustments");
+  }
+
+  getAdjustment(id: number): Promise<Adjustment> {
+    return this.request<Adjustment>("GET", `/stock/adjustments/${id}`);
+  }
+
+  /** Moves stock between warehouses at average cost (needs `inventory.post`). */
+  createTransfer(input: NewTransfer): Promise<Transfer> {
+    return this.request<Transfer>("POST", "/stock/transfers", input);
+  }
+
+  listTransfers(): Promise<Transfer[]> {
+    return this.request<Transfer[]>("GET", "/stock/transfers");
+  }
+
+  getTransfer(id: number): Promise<Transfer> {
+    return this.request<Transfer>("GET", `/stock/transfers/${id}`);
+  }
+
+  /** Every move of one item in a period with running balance (needs `reports.read`). */
+  itemMovement(itemId: number, from: string, to: string, warehouseId?: number): Promise<ItemMovement> {
+    return this.request<ItemMovement>("GET", "/reports/item-movement" + query({ item_id: String(itemId), from, to, warehouse_id: warehouseId ? String(warehouseId) : undefined }));
   }
 
   /** Net amounts and VAT by kind and rate for a period, and the VAT due (needs `reports.read`). */

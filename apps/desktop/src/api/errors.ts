@@ -66,6 +66,13 @@ const EN: Record<string, string> = {
   unknown_item: "The item does not exist or is inactive",
   invalid_discount: "The discount is larger than the line amount",
   return_exceeds: "The returned quantity is more than is left on the original invoice",
+  invalid_valid_until: "Invalid valid-until date: it cannot be before the quotation date",
+  invalid_status: "Invalid status: open, converted or cancelled",
+  duplicate_line: "An item is repeated in the document: put its quantity on one line",
+  cost_required: "Enter the unit cost: the item has no stock to take an average cost from",
+  same_warehouse: "The source and destination warehouses are the same: choose two different ones",
+  quotation_closed: "This quotation was converted or cancelled and cannot change",
+  quotation_expired: "The quotation expired before the invoice date: create a new one",
   insufficient_stock: "Not enough stock in the warehouse",
   amount_overflow: "The amount is too large",
   invalid_building_no: "Invalid building number: 4 digits",
@@ -87,7 +94,7 @@ const EN: Record<string, string> = {
   zatca_not_onboarded: "This device is not onboarded with ZATCA yet",
   zatca_unreachable: "Could not reach ZATCA (Fatoora): check the internet and try again",
   zatca_rejected: "ZATCA refused the request: see ZATCA's messages",
-  document_entry: "This entry comes from an invoice and cannot be reversed by hand: use a return",
+  document_entry: "This entry comes from a document (an invoice or a stock adjustment) and cannot be reversed by hand",
 };
 
 export function errorText(err: unknown, lang: Lang, t: (k: MessageKey) => string): string {
