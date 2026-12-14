@@ -180,6 +180,14 @@ fn unprocessable_message(code: &str) -> &'static str {
         "zatca_invalid_key" => "المفتاح الخاص المحفوظ للجهاز غير صالح: أعد تسجيل الجهاز",
         "zatca_invalid_certificate" => "الشهادة المستلمة من الهيئة غير صالحة",
         "zatca_not_a_sale" => "الربط مع الهيئة لفواتير المبيعات ومرتجعاتها فقط",
+        // Quotations (quotations.rs) and stock documents (stock_docs.rs).
+        "invalid_valid_until" => "تاريخ انتهاء العرض غير صالح: يجب ألا يسبق تاريخ العرض",
+        "invalid_status" => "حالة العرض غير صالحة: مفتوح أو محوَّل أو ملغى",
+        "duplicate_line" => "الصنف مكرر في المستند: اجمع كميته في سطر واحد",
+        "cost_required" => {
+            "لا يوجد رصيد لهذا الصنف في المستودع لحساب تكلفته: أدخل تكلفة الوحدة للكمية الزائدة"
+        }
+        "same_warehouse" => "مستودع التحويل منه وإليه متماثلان: اختر مستودعين مختلفين",
         _ => UNPROCESSABLE_FALLBACK,
     }
 }
@@ -196,7 +204,11 @@ fn conflict_message(code: &str) -> &'static str {
         "duplicate_username" => "اسم المستخدم مستخدم من قبل",
         "duplicate_item" => "رمز الصنف أو الباركود مستخدم من قبل",
         "duplicate_warehouse" => "رمز المستودع مستخدم من قبل",
-        "document_entry" => "هذا القيد صادر عن فاتورة ولا يُعكس يدويًا: استخدم المرتجع",
+        "document_entry" => {
+            "هذا القيد صادر عن مستند (فاتورة أو تسوية مخزون) ولا يُعكس يدويًا: استخدم المرتجع أو تسوية جديدة"
+        }
+        "quotation_closed" => "عرض السعر محوَّل أو ملغى ولا يمكن تغييره",
+        "quotation_expired" => "انتهت صلاحية عرض السعر قبل تاريخ الفاتورة: أنشئ عرضًا جديدًا",
         "zatca_not_onboarded" => {
             "لم يُسجَّل الجهاز لدى الهيئة بعد: أكمل التسجيل من شاشة الربط مع الهيئة"
         }
@@ -326,6 +338,11 @@ mod tests {
             "zatca_invalid_key",
             "zatca_invalid_certificate",
             "zatca_not_a_sale",
+            "invalid_valid_until",
+            "invalid_status",
+            "duplicate_line",
+            "cost_required",
+            "same_warehouse",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {
@@ -353,6 +370,8 @@ mod tests {
             "zatca_not_onboarded",
             "zatca_unreachable",
             "zatca_rejected",
+            "quotation_closed",
+            "quotation_expired",
         ];
         let mut seen = std::collections::HashSet::new();
         for code in codes {

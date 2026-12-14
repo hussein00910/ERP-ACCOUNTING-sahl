@@ -48,6 +48,7 @@ async fn login_ok_returns_token(pool: PgPool) {
         "audit.read",
         "backups.read",
         "backups.run",
+        "inventory.post",
         "journal.post",
         "journal.reverse",
         "masters.write",
@@ -243,6 +244,7 @@ async fn accountant_lacks_accounts_write(pool: PgPool) {
             .collect(),
     };
     let expected: HashSet<String> = [
+        "inventory.post",
         "journal.post",
         "journal.reverse",
         "masters.write",
@@ -353,10 +355,10 @@ async fn bootstrap_admin_creates_first_admin_once(pool: PgPool) {
     let app = router(AppState { pool: pool.clone() });
     let token = login_token(&app, "admin", "first-admin-pass").await;
     let (_, body) = send(&app, me_request(Some(&token))).await;
-    // accounts.write, audit.read, backups.read, backups.run, journal.post,
+    // accounts.write, audit.read, backups.read, backups.run, inventory.post, journal.post,
     // journal.reverse, masters.write, purchases.post, reports.export,
     // reports.read, sales.post, settings.manage, users.manage.
-    assert_eq!(body["permissions"].as_array().unwrap().len(), 13);
+    assert_eq!(body["permissions"].as_array().unwrap().len(), 14);
     assert_eq!(body["username"], "admin");
     assert_eq!(body["role"], "admin");
     let (status, _) = send(&app, login_request("admin", "other")).await;

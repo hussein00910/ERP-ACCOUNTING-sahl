@@ -10,9 +10,9 @@ use crate::{
     backup::{self, BackupHandle},
     company,
     error::ApiError,
-    invoices, journal, masters, reports,
+    invoices, journal, masters, quotations, reports,
     state::AppState,
-    users, vouchers, zatca,
+    stock_docs, users, vouchers, zatca,
 };
 
 /// Builds the application router with backups not configured.
@@ -69,7 +69,25 @@ pub fn router_with(state: AppState, backup: BackupHandle) -> Router {
         .route("/zatca", get(zatca::status))
         .route("/zatca/onboard", post(zatca::onboard))
         .route("/zatca/retry", post(zatca::retry))
+        .route(
+            "/quotations",
+            get(quotations::list).post(quotations::create),
+        )
+        .route("/quotations/{id}", get(quotations::get))
+        .route("/quotations/{id}/cancel", post(quotations::cancel))
+        .route("/quotations/{id}/convert", post(quotations::convert))
         .route("/stock", get(invoices::stock))
+        .route(
+            "/stock/adjustments",
+            get(stock_docs::list_adjustments).post(stock_docs::create_adjustment),
+        )
+        .route("/stock/adjustments/{id}", get(stock_docs::get_adjustment))
+        .route(
+            "/stock/transfers",
+            get(stock_docs::list_transfers).post(stock_docs::create_transfer),
+        )
+        .route("/stock/transfers/{id}", get(stock_docs::get_transfer))
+        .route("/reports/item-movement", get(stock_docs::item_movement))
         .route("/reports/vat", get(invoices::vat_report))
         .route("/backups", get(backup::api::list).post(backup::api::run))
         .layer(Extension(backup))

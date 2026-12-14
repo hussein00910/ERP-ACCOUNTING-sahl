@@ -156,7 +156,7 @@ pub(crate) fn mul_div_round(a: i64, b: i64, d: i64) -> Option<i64> {
 }
 
 /// Line amount before discount: quantity (milli-units) × unit price.
-fn gross(qty_milli: i64, price: i64) -> Result<i64, ApiError> {
+pub(crate) fn gross(qty_milli: i64, price: i64) -> Result<i64, ApiError> {
     mul_div_round(qty_milli, price, 1000).ok_or(ApiError::Unprocessable("amount_overflow"))
 }
 
@@ -175,7 +175,7 @@ fn share(whole: i64, taken: i64, part: i64, done: i64, of: i64) -> Result<i64, A
     mul_div_round(whole, part, of).ok_or(ApiError::Unprocessable("amount_overflow"))
 }
 
-fn add(a: i64, b: i64) -> Result<i64, ApiError> {
+pub(crate) fn add(a: i64, b: i64) -> Result<i64, ApiError> {
     a.checked_add(b)
         .ok_or(ApiError::Unprocessable("amount_overflow"))
 }
@@ -186,37 +186,37 @@ fn add(a: i64, b: i64) -> Result<i64, ApiError> {
 #[serde(deny_unknown_fields)]
 pub struct LineIn {
     /// Required on invoices; on returns the item comes from the original line.
-    item_id: Option<i64>,
+    pub(crate) item_id: Option<i64>,
     /// Quantity, up to 3 decimals, e.g. `"2.5"`.
-    qty: String,
+    pub(crate) qty: String,
     /// Unit price before VAT. Sales default to the item's sale price;
     /// purchases must give it. Ignored on returns.
-    price: Option<String>,
+    pub(crate) price: Option<String>,
     /// Discount amount on the line, before VAT.
-    discount: Option<String>,
+    pub(crate) discount: Option<String>,
     /// On returns: the line number on the original invoice.
-    original_line: Option<i32>,
+    pub(crate) original_line: Option<i32>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvoiceIn {
     /// `sale`, `sale_return`, `purchase` or `purchase_return`.
-    kind: String,
+    pub(crate) kind: String,
     /// `YYYY-MM-DD`.
-    date: String,
+    pub(crate) date: String,
     /// `cash` or `credit`.
-    payment: String,
+    pub(crate) payment: String,
     /// Customer or supplier; required for credit. Returns take the original's.
-    party_id: Option<i64>,
+    pub(crate) party_id: Option<i64>,
     /// Defaults to warehouse `01`. Returns take the original's.
-    warehouse_id: Option<i64>,
+    pub(crate) warehouse_id: Option<i64>,
     /// Required on returns: the invoice being returned.
-    original_id: Option<i64>,
+    pub(crate) original_id: Option<i64>,
     /// The supplier's own invoice number.
-    party_ref: Option<String>,
-    memo: Option<String>,
-    lines: Vec<LineIn>,
+    pub(crate) party_ref: Option<String>,
+    pub(crate) memo: Option<String>,
+    pub(crate) lines: Vec<LineIn>,
 }
 
 /// One line, checked and priced, ready to store.
@@ -280,7 +280,10 @@ async fn next_number(tx: &mut Transaction<'_, Postgres>, kind: Kind) -> Result<i
 }
 
 /// The account code configured for a posting key.
-async fn posting_code(tx: &mut Transaction<'_, Postgres>, key: &str) -> Result<String, ApiError> {
+pub(crate) async fn posting_code(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+) -> Result<String, ApiError> {
     sqlx::query_scalar(
         "SELECT a.code FROM posting_accounts p JOIN accounts a ON a.id = p.account_id
          WHERE p.key = $1",
@@ -293,7 +296,7 @@ async fn posting_code(tx: &mut Transaction<'_, Postgres>, key: &str) -> Result<S
 
 /// The stock row of an item in a warehouse, created empty if missing and
 /// locked until commit.
-async fn lock_stock(
+pub(crate) async fn lock_stock(
     tx: &mut Transaction<'_, Postgres>,
     item: i64,
     warehouse: i64,
@@ -316,7 +319,7 @@ async fn lock_stock(
     .await?)
 }
 
-async fn set_stock(
+pub(crate) async fn set_stock(
     tx: &mut Transaction<'_, Postgres>,
     item: i64,
     warehouse: i64,
@@ -339,13 +342,13 @@ async fn set_stock(
 /// Collects journal lines, merging amounts on the same account and side and
 /// leaving out zero amounts.
 #[derive(Default)]
-struct Lines(Vec<(String, i64, i64)>);
+pub(crate) struct Lines(pub(crate) Vec<(String, i64, i64)>);
 
 impl Lines {
-    fn debit(&mut self, account: &str, amount: i64) {
+    pub(crate) fn debit(&mut self, account: &str, amount: i64) {
         self.push(account, amount, 0);
     }
-    fn credit(&mut self, account: &str, amount: i64) {
+    pub(crate) fn credit(&mut self, account: &str, amount: i64) {
         self.push(account, 0, amount);
     }
     fn push(&mut self, account: &str, debit: i64, credit: i64) {
@@ -390,6 +393,25 @@ pub async fn create(
     let kind = Kind::parse(&req.kind)?;
     user.authorize(&state.pool, kind.permission()).await?;
 
+    let mut tx = state.pool.begin().await?;
+    let id = post_invoice(&mut tx, user.id, kind, req).await?;
+    tx.commit().await?;
+    if matches!(kind, Kind::Sale | Kind::SaleReturn) {
+        crate::zatca::after_posting(state.pool.clone(), id);
+    }
+
+    let out = load(&state, id).await?.ok_or(ApiError::Internal)?;
+    Ok((StatusCode::CREATED, Json(out)))
+}
+
+/// Posts one invoice inside `tx` (the caller commits) and returns its id.
+/// The caller has checked the permission for `kind`.
+pub(crate) async fn post_invoice(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: i64,
+    kind: Kind,
+    req: InvoiceIn,
+) -> Result<i64, ApiError> {
     let date = parse_posting_date(&req.date)?;
     let payment = match req.payment.as_str() {
         "cash" | "credit" => req.payment.clone(),
@@ -413,8 +435,6 @@ pub async fn create(
         return Err(ApiError::Unprocessable("too_many_lines"));
     }
 
-    let mut tx = state.pool.begin().await?;
-
     // Header: party and warehouse, or the original invoice's for a return.
     let (party_id, warehouse_id, original_id) = if kind.is_return() {
         let id = req
@@ -426,7 +446,7 @@ pub async fn create(
             "SELECT kind, party_id, warehouse_id FROM invoices WHERE id = $1 FOR UPDATE",
         )
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         let (orig_kind, party, warehouse) =
             row.ok_or(ApiError::Unprocessable("unknown_invoice"))?;
@@ -445,7 +465,7 @@ pub async fn create(
                 )
                 .bind(id)
                 .bind(kind.party_kind())
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
                 if !ok {
                     return Err(ApiError::Unprocessable("unknown_party"));
@@ -458,12 +478,12 @@ pub async fn create(
             Some(id) => {
                 sqlx::query_scalar("SELECT id FROM warehouses WHERE id = $1 AND is_active")
                     .bind(id)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?
             }
             None => {
                 sqlx::query_scalar("SELECT id FROM warehouses WHERE code = '01' AND is_active")
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?
             }
         };
@@ -478,7 +498,7 @@ pub async fn create(
     }
     let branch: i64 = sqlx::query_scalar("SELECT branch_id FROM warehouses WHERE id = $1")
         .bind(warehouse_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
 
     // Lines.
@@ -501,7 +521,7 @@ pub async fn create(
             )
             .bind(original)
             .bind(no)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .ok_or(ApiError::Unprocessable("invalid_line"))?;
             if l.item_id.is_some_and(|id| id != orig.item_id) {
@@ -519,7 +539,7 @@ pub async fn create(
                     )
                     .bind(original)
                     .bind(no)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?;
                     Returned {
                         qty: r.0,
@@ -572,7 +592,7 @@ pub async fn create(
                 "SELECT kind, sale_price_halalas, vat_rate_bp, is_active FROM items WHERE id = $1",
             )
             .bind(item_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .filter(|i: &ItemInfo| i.is_active)
             .ok_or(ApiError::Unprocessable("unknown_item"))?;
@@ -610,10 +630,10 @@ pub async fn create(
     // price (purchase returns); in-coming lines add their cost.
     let mut variance: i64 = 0;
     for line in lines.iter_mut().filter(|l| l.stock) {
-        let (q, v) = lock_stock(&mut tx, line.item_id, warehouse_id).await?;
+        let (q, v) = lock_stock(tx, line.item_id, warehouse_id).await?;
         if kind.stock_in() {
             set_stock(
-                &mut tx,
+                tx,
                 line.item_id,
                 warehouse_id,
                 add(q, line.qty)?,
@@ -650,7 +670,7 @@ pub async fn create(
             variance += moved - line.net;
         }
         line.cost = moved;
-        set_stock(&mut tx, line.item_id, warehouse_id, left, new_value).await?;
+        set_stock(tx, line.item_id, warehouse_id, left, new_value).await?;
     }
 
     // Totals.
@@ -673,20 +693,20 @@ pub async fn create(
 
     // The entry.
     let money = if payment == "cash" {
-        posting_code(&mut tx, "cash").await?
+        posting_code(tx, "cash").await?
     } else {
         sqlx::query_scalar(
             "SELECT a.code FROM parties p JOIN accounts a ON a.id = p.account_id WHERE p.id = $1",
         )
         .bind(party_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
     };
     let mut j = Lines::default();
     match kind {
         Kind::Sale | Kind::SaleReturn => {
             let revenue = posting_code(
-                &mut tx,
+                tx,
                 if kind == Kind::Sale {
                     "sales"
                 } else {
@@ -695,14 +715,14 @@ pub async fn create(
             )
             .await?;
             let vat_account = if vat > 0 {
-                posting_code(&mut tx, "vat_output").await?
+                posting_code(tx, "vat_output").await?
             } else {
                 String::new()
             };
             let (cogs, inventory) = if cost > 0 {
                 (
-                    posting_code(&mut tx, "cogs").await?,
-                    posting_code(&mut tx, "inventory").await?,
+                    posting_code(tx, "cogs").await?,
+                    posting_code(tx, "inventory").await?,
                 )
             } else {
                 (String::new(), String::new())
@@ -723,17 +743,17 @@ pub async fn create(
         }
         Kind::Purchase | Kind::PurchaseReturn => {
             let inventory = if stock_net > 0 || cost > 0 {
-                posting_code(&mut tx, "inventory").await?
+                posting_code(tx, "inventory").await?
             } else {
                 String::new()
             };
             let purchases = if service_net > 0 {
-                posting_code(&mut tx, "purchases").await?
+                posting_code(tx, "purchases").await?
             } else {
                 String::new()
             };
             let vat_account = if vat > 0 {
-                posting_code(&mut tx, "vat_input").await?
+                posting_code(tx, "vat_input").await?
             } else {
                 String::new()
             };
@@ -748,7 +768,7 @@ pub async fn create(
                 j.credit(&inventory, cost);
                 j.credit(&purchases, service_net);
                 if variance != 0 {
-                    let cogs = posting_code(&mut tx, "cogs").await?;
+                    let cogs = posting_code(tx, "cogs").await?;
                     if variance > 0 {
                         j.debit(&cogs, variance);
                     } else {
@@ -778,16 +798,16 @@ pub async fn create(
     };
     // Check the entry before taking a number, so a failing request never
     // queues on the sequence lock.
-    let chart = load_chart_from(&mut *tx).await?;
+    let chart = load_chart_from(&mut **tx).await?;
     entry.validate(&chart).map_err(journal_error)?;
 
-    let number = next_number(&mut tx, kind).await?;
+    let number = next_number(tx, kind).await?;
     entry.memo = if memo.is_empty() {
         format!("{number_hint} رقم {number}")
     } else {
         format!("{number_hint} رقم {number}: {memo}")
     };
-    let entry_id = post_entry(&mut tx, user.id, &entry, kind.source_type(), Some(number)).await?;
+    let entry_id = post_entry(tx, user_id, &entry, kind.source_type(), Some(number)).await?;
 
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO invoices (kind, number, invoice_date, payment, party_id, warehouse_id,
@@ -810,8 +830,8 @@ pub async fn create(
     .bind(vat)
     .bind(total)
     .bind(entry_id)
-    .bind(user.id)
-    .fetch_one(&mut *tx)
+    .bind(user_id)
+    .fetch_one(&mut **tx)
     .await?;
 
     for (i, l) in lines.iter().enumerate() {
@@ -833,7 +853,7 @@ pub async fn create(
         .bind(l.vat)
         .bind(l.cost)
         .bind(l.original_line_no)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         if l.stock {
             let sign = if kind.stock_in() { 1 } else { -1 };
@@ -848,27 +868,21 @@ pub async fn create(
             .bind(sign * l.qty)
             .bind(sign * l.cost)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
     }
 
     audit(
-        &mut tx,
-        Some(user.id),
+        tx,
+        Some(user_id),
         "invoice.post",
         "invoice",
         Some(id),
         json!({ "kind": kind.as_str(), "number": number, "total": Money::from_halalas(total).to_string() }),
     )
     .await?;
-    tx.commit().await?;
-    if matches!(kind, Kind::Sale | Kind::SaleReturn) {
-        crate::zatca::after_posting(state.pool.clone(), id);
-    }
-
-    let out = load(&state, id).await?.ok_or(ApiError::Internal)?;
-    Ok((StatusCode::CREATED, Json(out)))
+    Ok(id)
 }
 
 // ----------------------------------------------------------------- reading
@@ -986,15 +1000,15 @@ macro_rules! select_header {
     };
 }
 
-fn money(h: i64) -> String {
+pub(crate) fn money(h: i64) -> String {
     Money::from_halalas(h).to_string()
 }
 
-fn rate(bp: i32) -> String {
+pub(crate) fn rate(bp: i32) -> String {
     format!("{}.{:02}", bp / 100, bp % 100)
 }
 
-async fn load(state: &AppState, id: i64) -> Result<Option<InvoiceOut>, ApiError> {
+pub(crate) async fn load(state: &AppState, id: i64) -> Result<Option<InvoiceOut>, ApiError> {
     let header: Option<HeaderRow> = sqlx::query_as(concat!(select_header!(), " WHERE i.id = $1"))
         .bind(id)
         .fetch_optional(&state.pool)

@@ -57,7 +57,7 @@ const REVERSAL_SOURCE_TYPE: &str = "journal_reversal";
 /// The `source_type` values [`post_entry`] accepts: the kinds of document that
 /// post through it today. A new kind of document adds its own value here.
 /// `journal_reversal` is deliberately absent.
-const POSTABLE_SOURCE_TYPES: [&str; 7] = [
+const POSTABLE_SOURCE_TYPES: [&str; 8] = [
     MANUAL_SOURCE_TYPE,
     RECEIPT_VOUCHER_SOURCE_TYPE,
     PAYMENT_VOUCHER_SOURCE_TYPE,
@@ -65,6 +65,7 @@ const POSTABLE_SOURCE_TYPES: [&str; 7] = [
     SALES_RETURN_SOURCE_TYPE,
     PURCHASE_INVOICE_SOURCE_TYPE,
     PURCHASE_RETURN_SOURCE_TYPE,
+    STOCK_ADJUSTMENT_SOURCE_TYPE,
 ];
 /// `source_type` of the invoice documents; their `source_id` is the
 /// invoice number of that kind. Their entries move stock along with money,
@@ -73,11 +74,15 @@ pub(crate) const SALES_INVOICE_SOURCE_TYPE: &str = "sales_invoice";
 pub(crate) const SALES_RETURN_SOURCE_TYPE: &str = "sales_return";
 pub(crate) const PURCHASE_INVOICE_SOURCE_TYPE: &str = "purchase_invoice";
 pub(crate) const PURCHASE_RETURN_SOURCE_TYPE: &str = "purchase_return";
-const DOCUMENT_SOURCE_TYPES: [&str; 4] = [
+/// `source_type` of stock adjustments and stocktakes; `source_id` is the
+/// adjustment number. Like invoices, they move stock with their entry.
+pub(crate) const STOCK_ADJUSTMENT_SOURCE_TYPE: &str = "stock_adjustment";
+const DOCUMENT_SOURCE_TYPES: [&str; 5] = [
     SALES_INVOICE_SOURCE_TYPE,
     SALES_RETURN_SOURCE_TYPE,
     PURCHASE_INVOICE_SOURCE_TYPE,
     PURCHASE_RETURN_SOURCE_TYPE,
+    STOCK_ADJUSTMENT_SOURCE_TYPE,
 ];
 
 /// Maps a rule violation from the core to an HTTP error with a specific code.
