@@ -57,10 +57,32 @@ const REVERSAL_SOURCE_TYPE: &str = "journal_reversal";
 /// The `source_type` values [`post_entry`] accepts: the kinds of document that
 /// post through it today. A new kind of document adds its own value here.
 /// `journal_reversal` is deliberately absent.
-const POSTABLE_SOURCE_TYPES: [&str; 3] = [
+const POSTABLE_SOURCE_TYPES: [&str; 8] = [
     MANUAL_SOURCE_TYPE,
     RECEIPT_VOUCHER_SOURCE_TYPE,
     PAYMENT_VOUCHER_SOURCE_TYPE,
+    SALES_INVOICE_SOURCE_TYPE,
+    SALES_RETURN_SOURCE_TYPE,
+    PURCHASE_INVOICE_SOURCE_TYPE,
+    PURCHASE_RETURN_SOURCE_TYPE,
+    STOCK_ADJUSTMENT_SOURCE_TYPE,
+];
+/// `source_type` of the invoice documents; their `source_id` is the
+/// invoice number of that kind. Their entries move stock along with money,
+/// so they cannot be reversed by hand: a return document undoes them.
+pub(crate) const SALES_INVOICE_SOURCE_TYPE: &str = "sales_invoice";
+pub(crate) const SALES_RETURN_SOURCE_TYPE: &str = "sales_return";
+pub(crate) const PURCHASE_INVOICE_SOURCE_TYPE: &str = "purchase_invoice";
+pub(crate) const PURCHASE_RETURN_SOURCE_TYPE: &str = "purchase_return";
+/// `source_type` of stock adjustments and stocktakes; `source_id` is the
+/// adjustment number. Like invoices, they move stock with their entry.
+pub(crate) const STOCK_ADJUSTMENT_SOURCE_TYPE: &str = "stock_adjustment";
+const DOCUMENT_SOURCE_TYPES: [&str; 5] = [
+    SALES_INVOICE_SOURCE_TYPE,
+    SALES_RETURN_SOURCE_TYPE,
+    PURCHASE_INVOICE_SOURCE_TYPE,
+    PURCHASE_RETURN_SOURCE_TYPE,
+    STOCK_ADJUSTMENT_SOURCE_TYPE,
 ];
 
 /// Maps a rule violation from the core to an HTTP error with a specific code.
@@ -448,14 +470,18 @@ pub async fn reverse(
 
     let mut tx = state.pool.begin().await?;
 
-    let (branch, reverses, original_date): (i64, Option<i64>, String) = sqlx::query_as(
-        "SELECT branch_id, reverses_entry_id, to_char(entry_date, 'YYYY-MM-DD')
-         FROM journal_entries WHERE id = $1",
-    )
-    .bind(original)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
+    let (branch, reverses, original_date, source_type): (i64, Option<i64>, String, String) =
+        sqlx::query_as(
+            "SELECT branch_id, reverses_entry_id, to_char(entry_date, 'YYYY-MM-DD'), source_type
+             FROM journal_entries WHERE id = $1",
+        )
+        .bind(original)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if DOCUMENT_SOURCE_TYPES.contains(&source_type.as_str()) {
+        return Err(ApiError::Conflict("document_entry"));
+    }
     if reverses.is_some() {
         return Err(ApiError::Conflict("cannot_reverse_reversal"));
     }

@@ -277,11 +277,22 @@ pub async fn login(
     }))
 }
 
-/// `GET /auth/me`: the authenticated user's id and permissions.
-pub async fn me(user: AuthUser) -> Json<Value> {
+/// `GET /auth/me`: the authenticated user's id, username, role and permissions.
+pub async fn me(user: AuthUser, State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let (username, role): (String, String) = sqlx::query_as(
+        "SELECT u.username, r.name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1",
+    )
+    .bind(user.id)
+    .fetch_one(&state.pool)
+    .await?;
     let mut permissions: Vec<String> = user.permissions.into_iter().collect();
     permissions.sort();
-    Json(json!({ "id": user.id, "permissions": permissions }))
+    Ok(Json(json!({
+        "id": user.id,
+        "username": username,
+        "role": role,
+        "permissions": permissions,
+    })))
 }
 
 /// Why [`bootstrap_admin`] failed.
@@ -323,7 +334,17 @@ impl std::error::Error for BootstrapError {}
 /// True when `password` has at least [`ADMIN_PASSWORD_MIN_CHARS`] characters
 /// once surrounding whitespace is trimmed.
 fn admin_password_ok(password: &str) -> bool {
-    password.trim().chars().count() >= ADMIN_PASSWORD_MIN_CHARS
+    password_strong(password)
+}
+
+/// Shortest password accepted for any user created or changed through the
+/// API: the same rule as the first admin's.
+pub const USER_PASSWORD_MIN_CHARS: usize = ADMIN_PASSWORD_MIN_CHARS;
+
+/// True when `password` has at least [`USER_PASSWORD_MIN_CHARS`] characters
+/// once surrounding whitespace is trimmed.
+pub fn password_strong(password: &str) -> bool {
+    password.trim().chars().count() >= USER_PASSWORD_MIN_CHARS
 }
 
 /// Creates the first `admin` user when the users table is empty. With no
